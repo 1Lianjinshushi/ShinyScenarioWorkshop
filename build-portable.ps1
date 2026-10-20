@@ -1,10 +1,11 @@
 param(
-    [string]$Version = '20261009-r18',
+    [string]$Version = '20261020-r19',
     [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'release'),
     [string]$NodeExecutable = 'C:\Users\Lenovo\AppData\Local\Programs\nodejs-v24.20.0\node.exe',
     [string]$NodeLicense = 'C:\Users\Lenovo\AppData\Local\Programs\nodejs-v24.20.0\LICENSE',
     [string]$PlaywrightModules = 'C:\Users\Lenovo\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules',
     [string]$FFmpegDirectory = 'D:\ffmpeg',
+    [string]$PythonEmbedArchive = (Join-Path $PSScriptRoot 'tools\python-3.13.16-embed-amd64.zip'),
     [switch]$BundleOfflineRuntime
 )
 
@@ -49,14 +50,21 @@ function Assert-ExternalDirectory([string]$Path, [string]$Label, [bool]$InspectC
 
 Assert-ExternalFile $NodeExecutable 'Node.js executable'
 Assert-ExternalFile $NodeLicense 'Node.js license'
+Assert-ExternalFile $PythonEmbedArchive 'official CPython 3.13.16 embedded archive'
+# Pinned to https://www.python.org/downloads/release/python-31316/
+# Obtain this input separately; the build never silently downloads tools.
+$PythonEmbedSha256 = '97dae5274cc54867065e8d5a3226e48c35017ed332a0fdb0e27d5b5821961297'
+if ((Get-FileHash -LiteralPath $PythonEmbedArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PythonEmbedSha256) {
+    throw 'Embedded Python archive SHA-256 does not match the pinned official distribution.'
+}
 Assert-ExternalDirectory $PlaywrightModules 'Playwright modules' $false
 foreach ($name in @('playwright', 'playwright-core')) {
     Assert-ExternalDirectory (Join-Path $PlaywrightModules $name) "$name package"
     Assert-ExternalFile (Join-Path (Join-Path $PlaywrightModules $name) 'package.json') "$name manifest"
     Assert-ExternalFile (Join-Path (Join-Path $PlaywrightModules $name) 'LICENSE') "$name license"
 }
-$playwrightPackage = Get-Content -LiteralPath (Join-Path $PlaywrightModules 'playwright\package.json') -Raw | ConvertFrom-Json
-$playwrightCorePackage = Get-Content -LiteralPath (Join-Path $PlaywrightModules 'playwright-core\package.json') -Raw | ConvertFrom-Json
+$playwrightPackage = Get-Content -LiteralPath (Join-Path $PlaywrightModules 'playwright\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$playwrightCorePackage = Get-Content -LiteralPath (Join-Path $PlaywrightModules 'playwright-core\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($playwrightPackage.dependencies.'playwright-core' -ne $playwrightCorePackage.version) {
     throw 'Playwright and playwright-core versions do not match.'
 }
@@ -126,12 +134,27 @@ $files = @(
     'SHARING-GUIDE-ZH.md',
     'remote-main.js',
     'serve-viewer.py', 'serve-viewer.ps1',
+    'workshop_server.py', 'obs_export.py', 'obs_controller.py',
     'offline_export_bridge.py', 'offline-export-bridge.ps1',
     'THIRD-PARTY-NOTICES.md',
     'UPSTREAM-ATTRIBUTION.md'
 )
 foreach ($file in $files) { Copy-RequiredFile $file }
-foreach ($directory in @('lib', 'speaker', 'metadata', 'monitor')) { Copy-RequiredDirectory $directory }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$pythonRoot = Join-Path $PackageRoot 'tools\python'
+[IO.Compression.ZipFile]::ExtractToDirectory($PythonEmbedArchive, $pythonRoot)
+# Only add the package root. Ignore machine Python, registry and user site-packages.
+Write-PackageText 'tools\python\python313._pth' "python313.zip`r`n.`r`n..\..`r`n"
+Write-PackageText 'tools\python\WORKSHOP-RUNTIME.txt' @"
+CPython 3.13.16 Windows x64 embeddable distribution
+Source: https://www.python.org/ftp/python/3.13.16/python-3.13.16-embed-amd64.zip
+Official archive SHA-256: $PythonEmbedSha256
+License and third-party terms: LICENSE.txt in this directory.
+Only python313._pth was changed: add the package root; keep site imports disabled.
+"@
+foreach ($directory in @('lib', 'speaker', 'metadata')) { Copy-RequiredDirectory $directory }
+# Only the sanitized public baseline is distributable, never local request traces.
+Copy-RequiredFile 'monitor\game-update-state.json'
 Copy-RequiredDirectory 'scripts'
 
 # Only the production worker dependency graph belongs in a portable build.
@@ -163,7 +186,11 @@ if ($BundleOfflineRuntime) {
 # then the bundled userscript can maintain that recipient's own live state.
 $portableMonitorStatePath = Join-Path $PackageRoot 'monitor\game-update-state.json'
 if ([IO.File]::Exists($portableMonitorStatePath)) {
-    $portableMonitorState = Get-Content -LiteralPath $portableMonitorStatePath -Raw | ConvertFrom-Json
+    try {
+        $portableMonitorState = Get-Content -LiteralPath $portableMonitorStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        throw 'Copied monitor baseline is not valid UTF-8 JSON; aborting without dumping personal state.'
+    }
     if ($portableMonitorState.entries) {
         foreach ($entry in $portableMonitorState.entries.PSObject.Properties) {
             if ($entry.Value.PSObject.Properties['unread']) { $entry.Value.unread = $false }
@@ -171,7 +198,7 @@ if ([IO.File]::Exists($portableMonitorStatePath)) {
     }
     foreach ($collectionName in @('entries', 'metadata', 'cardResources')) {
         foreach ($entry in $portableMonitorState.$collectionName.PSObject.Properties) {
-            foreach ($field in @('staticCardSyncStatus', 'dynamicCardSyncStatus', 'staticCardSaved', 'dynamicCardSaved')) {
+            foreach ($field in @('staticCardSyncStatus', 'dynamicCardSyncStatus', 'staticCardSaved', 'dynamicCardSaved', 'staticCardVerification', 'dynamicCardVerification')) {
                 $entry.Value.PSObject.Properties.Remove($field)
             }
         }
@@ -189,7 +216,7 @@ if ([IO.File]::Exists($portableMonitorStatePath)) {
 }
 
 $runtimeManifestPath = Join-Path $SourceRoot 'portable-runtime-assets.json'
-$runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json
+$runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $runtimeManifest.files -or $runtimeManifest.files.Count -eq 0) {
     throw 'portable-runtime-assets.json does not contain any runtime files.'
 }
@@ -234,7 +261,10 @@ For a short illustrated Chinese guide and the version maintenance log, open Quic
 For FFmpeg/FFprobe setup and background video export, open Offline-Export-Guide-ZH.pdf.
 For sharing, first launch and upgrading without losing cached resources, open SHARING-GUIDE-ZH.md.
 
-No Python installation is required. This launcher uses Windows PowerShell included with Windows 10/11.
+No Python installation is required. This launcher uses the isolated CPython
+runtime included in tools/python/ (Windows 10/11 x64), not a system Python.
+Local files, saves and progress run concurrently with remote metadata requests.
+The service listens only on this computer's 127.0.0.1.
 The player foundation is self-contained: the required fonts, common UI atlases,
 dialogue/select frames, log portraits, interaction sounds, and tap effects are included.
 Experimental background video export includes Node.js and Playwright in tools/.
@@ -275,6 +305,11 @@ foreach ($runtimeFile in $runtimeManifest.files) {
     }
 }
 foreach ($runtimeTool in @(
+    'tools/python/python.exe',
+    'tools/python/python313.dll',
+    'tools/python/python313.zip',
+    'tools/python/python313._pth',
+    'tools/python/LICENSE.txt',
     'tools/node.exe',
     'tools/node_modules/playwright/package.json',
     'tools/node_modules/playwright-core/package.json',
@@ -285,6 +320,8 @@ foreach ($runtimeTool in @(
         throw "Portable tool was not packaged correctly: $runtimeTool"
     }
 }
+& (Join-Path $pythonRoot 'python.exe') -X utf8 -B -c "import runpy, ssl, sys; runpy.run_path(sys.argv[1], run_name='package_validation'); print('Packaged Python server imports OK')" (Join-Path $PackageRoot 'serve-viewer.py')
+if ($LASTEXITCODE -ne 0) { throw 'Packaged Python server dependency validation failed.' }
 if ($BundleOfflineRuntime) {
     foreach ($runtimeTool in @('tools/ffmpeg.exe', 'tools/ffprobe.exe', 'tools/licenses/ffmpeg-LICENSE.txt', 'tools/licenses/ffmpeg-README.txt')) {
         $packagedTool = Join-Path $PackageRoot $runtimeTool
@@ -302,6 +339,17 @@ if ((Get-ChildItem -LiteralPath (Join-Path $PackageRoot 'experiments\offline-exp
 if (-not [IO.File]::Exists((Join-Path $PackageRoot 'scripts\ShinyScenarioUpdateMonitor.user.js'))) {
     throw 'The complete portable build is missing the game-update userscript.'
 }
+$listenerSource = [IO.File]::ReadAllText((Join-Path $PackageRoot 'scripts\ShinyScenarioUpdateMonitor.user.js'))
+$listenerMetadata = [IO.File]::ReadAllText((Join-Path $PackageRoot 'scripts\ShinyScenarioUpdateMonitor.meta.js'))
+foreach ($field in @('name', 'namespace', 'version', 'updateURL', 'downloadURL')) {
+    $pattern = "(?m)^//\s*@$field\s+([^\r\n]+)"
+    $sourceValue = [regex]::Match($listenerSource, $pattern).Groups[1].Value
+    $metadataValue = [regex]::Match($listenerMetadata, $pattern).Groups[1].Value
+    if (-not $sourceValue -or $sourceValue -cne $metadataValue) { throw "Userscript metadata mismatch: $field" }
+}
+if ((Get-ChildItem -LiteralPath (Join-Path $PackageRoot 'monitor') -File).Name | Where-Object { $_ -ne 'game-update-state.json' }) {
+    throw 'Personal monitor traces were included in the portable build.'
+}
 if ([IO.File]::ReadAllText($portableAppHtmlPath).Contains('SSV_PORTABLE_LIBRARY_SNAPSHOT')) {
     throw 'The complete portable build must not enable snapshot-only mode.'
 }
@@ -317,7 +365,7 @@ Write-PackageText 'PACKAGE-CONTENTS.txt' (($manifest -join "`r`n") + "`r`n")
 
 # A portable build must never retain the developer machine's absolute paths.
 # Runtime output is intentionally rooted at the extracted package directory by
-# serve-viewer.ps1; browser downloads still use the recipient's browser setting.
+# serve-viewer.py; browser downloads still use the recipient's browser setting.
 $portableTextExtensions = @('.cmd', '.css', '.html', '.js', '.json', '.md', '.ps1', '.py', '.txt')
 $leakedPaths = New-Object Collections.Generic.List[string]
 Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | ForEach-Object {

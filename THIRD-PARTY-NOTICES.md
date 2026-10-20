@@ -41,6 +41,17 @@ Their inclusion here does not grant any additional redistribution license.
 Packagers and recipients remain responsible for the permissions applicable to
 those files.
 
+## Embedded local server runtime (2026-10-20)
+
+New portable builds include the official CPython 3.13.16 Windows x64 embeddable
+distribution from https://www.python.org/downloads/release/python-31316/.
+The builder verifies the archive SHA-256 before extraction:
+`97dae5274cc54867065e8d5a3226e48c35017ed332a0fdb0e27d5b5821961297`.
+The original `tools/python/LICENSE.txt` contains Python and bundled component
+terms. Executables, standard library and DLLs are unchanged. Only
+`python313._pth` is configured to add the workshop package root, keeping `site`
+disabled and ignoring system/user Python installations.
+
 ## Background-export tools in the 20260919-r13 portable build
 
 The builder copies Node.js and Playwright from explicit local installations,

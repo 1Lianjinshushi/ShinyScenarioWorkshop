@@ -23,13 +23,13 @@ if not defined SSV_CHROMIUM (
     echo Scenario playback and translation editing can still be used.
 )
 
-set "SSV_POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
-if not exist "%SSV_POWERSHELL%" (
-    echo Windows PowerShell was not found.
-    echo This portable build requires Windows 10 or Windows 11.
+set "SSV_PYTHON=%~dp0tools\python\python.exe"
+if not exist "%SSV_PYTHON%" (
+    echo Bundled Python runtime is missing. Extract the complete new ZIP again.
+    echo Do not mix this launcher with files from an older portable version.
     pause
     exit /b 1
 )
 
-"%SSV_POWERSHELL%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve-viewer.ps1"
+"%SSV_PYTHON%" -X utf8 -B "%~dp0serve-viewer.py"
 if errorlevel 1 pause

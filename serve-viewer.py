@@ -8,24 +8,31 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import time
 import webbrowser
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path, PurePosixPath
-from threading import Lock, Thread, Timer
+from threading import BoundedSemaphore, Lock, RLock, Thread, Timer
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
 
 from obs_export import ObsExportManager
 from offline_export_bridge import relay as offline_export_relay, progress_taskbar_attention
+from workshop_server import (
+    SERVICE_ID, WorkshopHTTPServer, probe_existing_viewer,
+    separate_slow_requests, workspace_id,
+)
 
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("SSV_PORT", "8000"))
+if not 1 <= PORT <= 65535:
+    raise ValueError("SSV_PORT must be between 1 and 65535")
 PROJECT_ROOT = Path(__file__).resolve().parent
 ASSET_ROOT = PROJECT_ROOT / "assets"
 EXPORT_ROOT = PROJECT_ROOT / "exports"
@@ -64,7 +71,7 @@ SAFE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 ALLOWED_ASSET_ROOTS = {"images", "json", "movies", "particles", "sounds", "spine"}
 # LOCAL_MONITOR_BEGIN
 MAX_MONITOR_ENTRIES = 20000
-MONITOR_STATE_VERSION = 6
+MONITOR_STATE_VERSION = 7
 # The original 0.4 listener established its first baseline after the 2026-08-07
 # preload had already landed, so those rows could not be distinguished from the
 # older archive.  These ids are the one known baseline gap confirmed against
@@ -147,6 +154,10 @@ LIBRARY_UNIT_LABEL_REPLACEMENTS = {
 VIDEO_EXPORT_JOBS: dict[str, dict[str, object]] = {}
 VIDEO_EXPORT_LOCK = Lock()
 SCENARIO_METADATA_LOCK = Lock()
+SPEAKER_LOCK = RLock()
+FILE_WRITE_LOCKS = tuple(Lock() for _ in range(64))
+EXTERNAL_REQUEST_SLOTS = BoundedSemaphore(6)
+LIBRARY_REBUILD_LOCK = Lock()
 LIBRARY_METADATA_LOCK = Lock()
 MONITOR_STATE_LOCK = Lock()
 MONITOR_ENRICHMENT_LOCK = Lock()
@@ -526,6 +537,19 @@ def migrate_monitor_state(data: dict[str, object]) -> dict[str, object]:
                 else:
                     row["updateKind"] = "recovered"
         data["entries"] = entries
+    if previous_version < 7:
+        # Repair derived availability only; discovery dates/read flags stay put.
+        resources = data.setdefault('cardResources', {})
+        for key, resource in list(resources.items()):
+            resources[key] = monitor_local_card_resource(resource)
+        for row in data.get('entries', {}).values():
+            if row.get('cardType') not in {'Produce', 'Support'} or not row.get('cardId'):
+                continue
+            key = f"{row['cardType']}/{row['cardId']}"
+            if key not in resources:
+                resources[key] = monitor_local_card_resource({
+                    'key': key, **{k: row[k] for k in ('cardType', 'cardId', 'staticCardStatus', 'dynamicCardStatus') if k in row}})
+            row.update(monitor_resource_fields(data, row))
     data["version"] = MONITOR_STATE_VERSION
     return data
 
@@ -634,7 +658,7 @@ def monitor_card_resource_character(resource: dict[str, object]) -> str:
     """
     card_type = str(resource.get("cardType") or "")
     card_id = str(resource.get("cardId") or "").strip()
-    pattern = r"10[2-5](\d{3})\d{3}0" if card_type == "Produce" else r"20[3-4](\d{3})\d{3}0"
+    pattern = r"10[2-5](\d{3})\d{3}0" if card_type == "Produce" else r"20[3-5](\d{3})\d{3}0"
     match = re.fullmatch(pattern, card_id)
     return match.group(1) if match else ""
 
@@ -693,7 +717,7 @@ def correlate_monitor_resource_delta(
             not card_id
             or card_id in assigned_card_ids
             or not character_id
-            or str(resource.get("staticCardStatus") or "") != "available"
+            or str(resource.get("staticCardStatus") or "") not in {"available", "listed"}
         ):
             continue
         resources.setdefault((card_type, character_id), []).append(card_id)
@@ -732,6 +756,109 @@ def monitor_card_library_fields(
     return result
 
 
+def valid_card_resource_file(destination: Path, movie: bool = False) -> bool:
+    try:
+        if not destination.is_file() or not 512 <= destination.stat().st_size <= MAX_BODY_SIZE:
+            return False
+        with destination.open('rb') as stream:
+            header = stream.read(16)
+        return header[4:8] == b'ftyp' if movie else (header.startswith((b'\xff\xd8', b'\x89PNG')) or
+                   header[:4] == b'RIFF' and header[8:12] == b'WEBP')
+    except OSError:
+        return False
+
+
+def monitor_local_card_resource(row: dict[str, object]) -> dict[str, object]:
+    result = dict(row)
+    card_id, card_type = str(row.get("cardId") or ""), row.get("cardType")
+    if not re.fullmatch(r"\d{10}", card_id) or card_type not in {"Produce", "Support"}:
+        return result
+    folder = "idols" if card_type == "Produce" else "support_idols"
+    paths = {"staticCard": f"images/content/{folder}/card/{card_id}.jpg"}
+    if card_type == "Produce":
+        paths["dynamicCard"] = f"movies/idols/card/{card_id}.mp4"
+    for prefix, relative in paths.items():
+        destination = ASSET_ROOT / relative
+        valid = valid_card_resource_file(destination, prefix == 'dynamicCard')
+        if valid:
+            result.update({f"{prefix}Status": "available", f"{prefix}SyncStatus": "synced",
+                           f"{prefix}Saved": f"assets/{relative}", f"{prefix}Verification": "verified"})
+        else:
+            result[f"{prefix}Verification"] = "unverified"
+            if result.get(f"{prefix}Status") == "available":
+                result[f"{prefix}Status"] = "listed"
+            if result.get(f"{prefix}SyncStatus") == "synced":
+                result[f"{prefix}SyncStatus"] = "missing"
+            result.pop(f"{prefix}Saved", None)
+    result.update(monitor_card_release_fields(result))
+    return result
+
+
+def monitor_card_release_fields(row: dict[str, object]) -> dict[str, str]:
+    # A known not-before time never grants availability on its own.
+    release_at = str(row.get('cardReleaseAt') or '')
+    schedule_path = METADATA_ROOT / 'card-release-schedule.json'
+    try:
+        stamp = schedule_path.stat().st_mtime_ns
+        cached = getattr(monitor_card_release_fields, '_cache', None)
+        if not cached or cached[:2] != (schedule_path, stamp):
+            cached = (schedule_path, stamp, json.loads(schedule_path.read_text(encoding='utf-8')))
+            monitor_card_release_fields._cache = cached
+        release_at = str(cached[2].get('cards', {}).get(str(row.get('cardId') or ''), {}).get('notBefore') or release_at)
+    except (OSError, ValueError, AttributeError):
+        pass
+    future = False
+    if release_at:
+        try:
+            future = datetime.fromisoformat(release_at.replace('Z', '+00:00')).timestamp() > time.time()
+        except ValueError:
+            pass
+    status = 'missing' if future else 'available' if row.get('staticCardVerification') == 'verified' else (
+        'missing' if row.get('staticCardStatus') == 'missing' or row.get('updateKind') == 'preload' else 'pending')
+    return {'cardReleaseAt': release_at, 'pageImplementationStatus': status}
+
+
+def enqueue_recent_monitor_stills(state: dict[str, object], new_keys: list[str], now: str) -> int:
+    candidates = set(new_keys)
+    for row in state["entries"].values():
+        if not row.get("cardId") or not row.get("updateDetectedAt"):
+            continue
+        try:
+            age = time.time() - datetime.fromisoformat(str(row["updateDetectedAt"]).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if 0 <= age <= 30 * 86400:
+            key = f'{row.get("cardType")}/{row["cardId"]}'
+            if row.get("cardType") not in {"Produce", "Support"} or not re.fullmatch(r"\d{10}", str(row["cardId"])):
+                continue
+            # Exact, previously matched identity can be probed even when the
+            # current inventory has not exposed this path yet. Never guess IDs.
+            state['cardResources'].setdefault(key, dict(key=key, cardType=row['cardType'], cardId=row['cardId'],
+                                                       staticCardStatus='pending', implementationSource='known-card-id-probe'))
+            candidates.add(key)
+    resources = state["cardResources"]
+    requests = state.setdefault("resourceRequests", {})
+    enqueued = 0
+    for key in sorted(candidates, key=lambda key: str(resources.get(key, {}).get("firstSeenAt", "")), reverse=True):
+        row = resources.get(key, {})
+        if not re.fullmatch(r"\d{10}", str(row.get('cardId') or '')) or row.get('cardType') not in {'Produce', 'Support'}:
+            continue
+        row = resources[key] = monitor_local_card_resource(row)
+        if row.get("staticCardSyncStatus") == "synced":
+            continue
+        kind = "produce-still" if row["cardType"] == "Produce" else "support-still"
+        request_key = f'{kind}/{row["cardId"]}'
+        if requests.get(request_key, {}).get("status") == "pending":
+            continue
+        if enqueued >= 20:
+            break
+        relative, _, _ = official_card_resource_definition(kind, row["cardId"])
+        requests[request_key] = {"key": request_key, "kind": kind, "cardId": row["cardId"],
+                                 "path": relative, "status": "pending", "requestedAt": now}
+        enqueued += 1
+    return enqueued
+
+
 def monitor_resource_fields(
     state: dict[str, object],
     row: dict[str, object],
@@ -743,11 +870,11 @@ def monitor_resource_fields(
         return row
     resource = (state.get("cardResources") or {}).get(f"{card_type}/{card_id}")
     if isinstance(resource, dict):
-        status = str(resource.get("staticCardStatus") or "")
-        page_status = "available" if status == "available" else "missing" if status == "missing" else "pending"
-        return {**row, **resource, "pageImplementationStatus": page_status}
+        combined = {**row, **{k: v for k, v in resource.items()
+                    if k.startswith(('staticCard', 'dynamicCard')) or k in {'cardId', 'cardType', 'cardReleaseAt', 'implementationSource'}}}
+        return {**combined, **monitor_card_release_fields(combined)}
     if not official_inventory_complete:
-        return row
+        return {**row, **monitor_card_release_fields(row)}
     # A 0.6+ listener observation contains the complete official card-resource
     # inventory. A known card id absent from that inventory is a preloaded but
     # not-yet-implemented card, rather than an unknown DataSite state.
@@ -878,7 +1005,7 @@ def merge_monitor_entry(
     # Only discovery of a new scenario JSON creates an update-log date.
     implemented_now = (
         str(old.get("updateKind") or "") == "preload"
-        and str(combined.get("staticCardStatus") or "") == "available"
+        and str(combined.get("pageImplementationStatus") or "") == "available"
     )
     return {
         **combined,
@@ -921,23 +1048,23 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
                 old = {}
                 if was_initialized:
                     new_resource_keys.append(resource["key"])
-            card_resources[resource["key"]] = {
+            card_resources[resource["key"]] = monitor_local_card_resource({
                 **old,
                 **resource,
                 "firstSeenAt": old.get("firstSeenAt") or observed_at,
                 "lastSeenAt": observed_at,
                 "updatedAt": observed_at,
-            }
+            })
 
         for value in raw_metadata:
             row = monitor_card_library_fields(validate_monitor_row(value), library_cards)
             old = metadata.get(row["key"], {})
             metadata[row["key"]] = {**old, **row, "updatedAt": observed_at}
 
-        entry_rows = [
-            monitor_card_library_fields(validate_monitor_row(value), library_cards)
-            for value in raw_entries
-        ]
+        entry_rows = []
+        for value in raw_entries:
+            row = monitor_card_library_fields(validate_monitor_row(value), library_cards)
+            entry_rows.append({**entries.get(row["key"], {}), **row})
         # Official page asset paths contain exact card ids but no story ids.
         # Correlate only the delta from this observation, and only when card
         # type + character leaves one resource and one unresolved story group.
@@ -975,7 +1102,7 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
                 continue
             merged, changed = merge_monitor_entry(
                 entries[key],
-                monitor_resource_fields(state, monitor_card_library_fields(extra, library_cards), official_inventory_complete),
+                monitor_resource_fields(state, {**entries[key], **monitor_card_library_fields(extra, library_cards)}, official_inventory_complete),
                 observed_at,
                 was_initialized,
                 official_inventory_complete,
@@ -989,6 +1116,7 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
             state["initializedAt"] = observed_at
         state["lastObservedAt"] = observed_at
         state["assetVersion"] = str(payload.get("assetVersion") or "")[:100]
+        automatic_static_requests = enqueue_recent_monitor_stills(state, new_resource_keys, observed_at)
         write_monitor_state(state)
     # Official card names used to remain only in the listener state. Persist
     # them here so the library, CSV naming and future sessions share one cache.
@@ -1010,7 +1138,14 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
                 representative, card.get("rawCardName", ""), card.get("cardId", ""),
                 str(card.get("source") or "official-game-api"),
             )
-    public = monitor_public_state(state)
+    if payload.get("compactResponse"):
+        pending = sum(1 for row in entries.values() if row.get("eventType") == "produce_events"
+                      and re.fullmatch(r"[23]\d{8}", str(row.get("eventId") or "")) and row.get("updateDetectedAt")
+                      and (not row.get("cardName") or not row.get("storyTitle") or row.get("staticCardStatus") != "available"
+                           or row.get("cardType") == "Produce" and row.get("dynamicCardStatus") not in {"available", "not-applicable"}))
+        public = {"totalCount": len(entries), "pendingImplementationCount": pending}
+    else:
+        public = monitor_public_state(state)
     public.update({
         "baselineCreated": not was_initialized,
         "newCount": len(new_keys),
@@ -1019,9 +1154,13 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
         "implementationChangeKeys": changed_keys,
         "resourceCorrelationCount": len(correlations),
         "resourceCorrelationGroups": sorted(correlations),
+        "automaticStaticRequests": automatic_static_requests,
     })
-    maybe_start_correlated_static_sync(correlations)
-    maybe_start_monitor_enrichment()
+    # The shared official queue owns media sync; do not also launch a mirror
+    # download worker for the same cards.
+    # New content should not wait for a previous batch's ten-minute cooldown.
+    # The worker's single-flight guard still prevents overlapping requests.
+    maybe_start_monitor_enrichment(force=bool(new_keys or new_resource_keys))
     return public
 
 
@@ -1036,6 +1175,11 @@ def acknowledge_game_updates() -> dict[str, object]:
 
 
 def ensure_speaker_archive() -> None:
+    with SPEAKER_LOCK:
+        _ensure_speaker_archive()
+
+
+def _ensure_speaker_archive() -> None:
     SPEAKER_ROOT.mkdir(parents=True, exist_ok=True)
     if SPEAKER_CSV.exists():
         return
@@ -1066,6 +1210,11 @@ def validated_asset_path(value: str) -> Path:
 
 
 def read_speaker_rows() -> list[dict[str, str]]:
+    with SPEAKER_LOCK:
+        return _read_speaker_rows()
+
+
+def _read_speaker_rows() -> list[dict[str, str]]:
     ensure_speaker_archive()
     with SPEAKER_CSV.open("r", encoding="utf-8-sig", newline="") as stream:
         rows = []
@@ -1078,6 +1227,11 @@ def read_speaker_rows() -> list[dict[str, str]]:
 
 
 def write_speaker_rows(updates: list[dict[str, object]]) -> list[dict[str, str]]:
+    with SPEAKER_LOCK:
+        return _write_speaker_rows(updates)
+
+
+def _write_speaker_rows(updates: list[dict[str, object]]) -> list[dict[str, str]]:
     existing = read_speaker_rows()
     ordered_names = [row["name"] for row in existing]
     mapping = {row["name"]: row["trans"] for row in existing}
@@ -1090,28 +1244,39 @@ def write_speaker_rows(updates: list[dict[str, object]]) -> list[dict[str, str]]
             ordered_names.append(name)
         mapping[name] = trans
 
-    SPEAKER_ROOT.mkdir(parents=True, exist_ok=True)
-    temporary = SPEAKER_CSV.with_suffix(".csv.tmp")
-    with temporary.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.writer(stream, lineterminator="\n")
-        writer.writerow(["name", "trans"])
-        writer.writerows((name, mapping[name]) for name in ordered_names)
-    os.replace(temporary, SPEAKER_CSV)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(["name", "trans"])
+    writer.writerows((name, mapping[name]) for name in ordered_names)
+    atomic_write_text(SPEAKER_CSV, stream.getvalue())
     return [{"name": name, "trans": mapping[name]} for name in ordered_names]
 
 
 def atomic_write_text(destination: Path, content: str) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f"{destination.name}.tmp")
-    temporary.write_text(content, encoding="utf-8", newline="")
-    os.replace(temporary, destination)
+    atomic_write_bytes(destination, content.encode("utf-8"))
 
 
 def atomic_write_bytes(destination: Path, content: bytes) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f"{destination.name}.tmp")
-    temporary.write_bytes(content)
-    os.replace(temporary, destination)
+    # Unique sibling files + bounded striped locks: no shared .tmp collisions.
+    key = os.path.normcase(str(destination.resolve()))
+    with FILE_WRITE_LOCKS[hash(key) % len(FILE_WRITE_LOCKS)]:
+        fd, name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent)
+        temporary = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+            for attempt in range(6):
+                try:
+                    os.replace(temporary, destination)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    # Windows can briefly hold a reader's file handle at replace.
+                    time.sleep(0.02)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def request_public_json(url: str, max_bytes: int = 24 * 1024 * 1024) -> object:
@@ -1119,7 +1284,7 @@ def request_public_json(url: str, max_bytes: int = 24 * 1024 * 1024) -> object:
         "User-Agent": "Mozilla/5.0 ShinyScenarioWorkshop/1.0",
         "Accept": "application/json",
     })
-    with urlopen(request, timeout=20) as response:
+    with EXTERNAL_REQUEST_SLOTS, urlopen(request, timeout=20) as response:
         content = response.read(max_bytes + 1)
     if len(content) > max_bytes:
         raise ValueError("Public metadata response is too large")
@@ -1596,6 +1761,15 @@ def rebuild_scenario_library_metadata() -> dict[str, object]:
         },
     }
     with LIBRARY_METADATA_LOCK:
+        # An official observation can arrive while the remote rebuild is running.
+        # Merge that newer snapshot instead of overwriting it with the old one.
+        current = read_library_group_metadata()
+        for field in ("cards", "activities"):
+            for key, row in current.get(field, {}).items():
+                if key not in value[field] or row.get("source") == "official-game-api":
+                    value[field][key] = row
+        value["stats"]["namedCardGroups"] = len(card_groups & set(value["cards"]))
+        value["stats"]["namedActivityGroups"] = len(set(activity_groups) & set(value["activities"]))
         write_library_group_metadata(value)
     return value
 
@@ -2607,7 +2781,8 @@ def request_official_card_resource(kind: str, raw_id: object) -> dict[str, objec
     card_id = validate_key(raw_id, "card id")
     relative, _, _ = official_card_resource_definition(kind, card_id)
     destination = validated_asset_path(relative)
-    if destination.is_file() and destination.stat().st_size >= 512:
+    if valid_card_resource_file(destination, 'movie' in kind):
+        complete_official_card_resource_request(kind, card_id, f'assets/{relative}')
         return {"status": "ready", "saved": f"assets/{relative}", "listenerActive": True}
     requested_at = utc_now()
     with MONITOR_STATE_LOCK:
@@ -2643,7 +2818,7 @@ def pending_official_card_resource_requests() -> dict[str, object]:
                 requests.pop(key, None)
                 changed = True
                 continue
-            if destination.is_file() and destination.stat().st_size >= 512:
+            if valid_card_resource_file(destination, 'movie' in str(value.get('kind') or '')):
                 value["status"] = "ready"
                 value["completedAt"] = utc_now()
                 changed = True
@@ -2652,14 +2827,58 @@ def pending_official_card_resource_requests() -> dict[str, object]:
                 "kind": str(value.get("kind") or ""),
                 "cardId": str(value.get("cardId") or ""),
                 "path": relative,
+                "requestedAt": str(value.get("requestedAt") or ""),
             })
         if changed:
             write_monitor_state(state)
-    return {"items": pending, "count": len(pending)}
+    return {"items": sorted(pending, key=lambda row: row["requestedAt"], reverse=True), "count": len(pending)}
+
+
+def official_resource_attempts() -> dict[str, object]:
+    path = MONITOR_STATE.parent / 'official-resource-attempts.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        items = data.get('items', []) if isinstance(data, dict) else []
+        return {'items': items[-200:] if isinstance(items, list) else []}
+    except (OSError, ValueError):
+        return {'items': []}
+
+
+def record_official_resource_attempt(payload: dict[str, object]) -> dict[str, object]:
+    card_id, kind = str(payload.get('cardId') or ''), str(payload.get('kind') or '')
+    if not re.fullmatch(r'\d{10}', card_id):
+        raise ValueError('Invalid card ID')
+    relative, _, _ = official_card_resource_definition(kind, card_id)
+    if payload.get('phase') not in {'resolve', 'download', 'import', 'complete'} or payload.get('result') not in {'ready', 'retry'}:
+        raise ValueError('Invalid attempt result')
+    row = {key: str(payload.get(key) or '')[:180] for key in
+           ('scriptVersion', 'attemptedAt', 'phase', 'result', 'reason', 'nextRetryAt', 'assetVersion')}
+    row.update(cardId=card_id, kind=kind, path=relative, source='official-cdn-direct',
+               receivedAt=utc_now(), releaseWindow=payload.get('releaseWindow') is True)
+    code = str(payload.get('errorCode') or '')
+    row['errorCode'] = code if re.fullmatch(r'[a-z-]{0,48}', code) else ''
+    row['responseKind'] = payload.get('responseKind') if payload.get('responseKind') in {'html', 'image', 'video', 'other'} else ''
+    row['hashPrefixed'] = payload.get('hashPrefixed') is True
+    for key, maximum in [('httpStatus', 599), ('bytes', MAX_BODY_SIZE), ('elapsedMs', 3600000)]:
+        value = int(payload.get(key) or 0)
+        if not 0 <= value <= maximum:
+            raise ValueError('Invalid attempt metric')
+        row[key] = value
+    # Keep this small and separate from the full scenario library. Never retain
+    # arbitrary error text, CDN URL/query parameters, headers or game credentials.
+    with MONITOR_STATE_LOCK:
+        items = official_resource_attempts()['items']
+        items.append(row)
+        atomic_write_text(MONITOR_STATE.parent / 'official-resource-attempts.json',
+                          json.dumps({'items': items[-200:]}, ensure_ascii=False, indent=2) + '\n')
+    return {'recorded': True}
 
 
 def complete_official_card_resource_request(kind: str, raw_id: object, saved: object) -> None:
     card_id = validate_key(raw_id, "card id")
+    relative, _, _ = official_card_resource_definition(kind, card_id)
+    if not valid_card_resource_file(validated_asset_path(relative), 'movie' in kind):
+        raise ValueError('Card resource has not passed file validation')
     key = f"{kind}/{card_id}"
     with MONITOR_STATE_LOCK:
         state = read_monitor_state()
@@ -2673,15 +2892,19 @@ def complete_official_card_resource_request(kind: str, raw_id: object, saved: ob
         card_type = "Support" if kind == "support-still" else "Produce"
         resource = (state.get("cardResources") or {}).get(f"{card_type}/{card_id}")
         sync_fields = {
+            f"{field_prefix}Status": "available",
             f"{field_prefix}MirrorStatus": "available",
             f"{field_prefix}SyncStatus": "synced",
             f"{field_prefix}Saved": str(saved or ""),
+            f"{field_prefix}Verification": "verified",
         }
         if isinstance(resource, dict):
             resource.update(sync_fields)
+            resource.update(monitor_card_release_fields(resource))
         for row in (state.get("entries") or {}).values():
             if isinstance(row, dict) and str(row.get("cardId") or "") == card_id:
                 row.update(sync_fields)
+                row.update(monitor_card_release_fields(row))
         write_monitor_state(state)
 
 
@@ -2701,7 +2924,7 @@ def fetch_community_card_resource(kind: str, raw_id: object) -> dict[str, object
         "User-Agent": "Mozilla/5.0 ShinyScenarioWorkshop/1.0",
         "Referer": "https://shinycolors.moe/",
     })
-    with urlopen(request, timeout=45) as response:
+    with EXTERNAL_REQUEST_SLOTS, urlopen(request, timeout=45) as response:
         content_type = str(response.headers.get("Content-Type") or "").lower()
         if content_type and not content_type.startswith(expected_type):
             raise ValueError(f"Unexpected community card content type: {content_type}")
@@ -2776,8 +2999,17 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
 
+    @separate_slow_requests
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/health":
+            self._send_json({
+                "service": SERVICE_ID, "workspaceId": self.server.workspace_identity,
+                "serverMode": "bounded-threaded", "protocol": 1,
+                "httpWorkers": self.server.max_clients,
+                "slowRequestWorkers": self.server.slow_clients,
+            })
+            return
         if parsed.path == "/api/offline-export/jobs":
             if self.headers.get('Host') not in (f'127.0.0.1:{PORT}', f'localhost:{PORT}'):
                 self._send_json({'error': 'Local host required'}, status=403)
@@ -2825,6 +3057,9 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/scenario-library-labels":
             self._send_json(public_scenario_library_labels())
+            return
+        if parsed.path == "/api/official-card-resource-attempts":
+            self._send_json(official_resource_attempts())
             return
         if parsed.path == "/api/official-card-resource-requests":
             self._send_json(pending_official_card_resource_requests())
@@ -2896,6 +3131,7 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
+    @separate_slow_requests
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
@@ -3001,6 +3237,9 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(acknowledge_game_updates())
                 return
 
+            if parsed.path == "/api/official-card-resource-attempts":
+                self._send_json(record_official_resource_attempt(self._read_json()))
+                return
             if parsed.path == "/api/request-official-card-resource":
                 query = parse_qs(parsed.query)
                 kind = (query.get("kind") or [""])[0]
@@ -3011,7 +3250,13 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
 
             if parsed.path == "/api/rebuild-scenario-library-labels":
                 self._read_body()
-                self._send_json(public_scenario_library_labels(rebuild_scenario_library_metadata()))
+                if not LIBRARY_REBUILD_LOCK.acquire(blocking=False):
+                    self._send_json({"error": "名称补全已在进行，请稍后刷新列表。", "retryable": True}, status=503)
+                    return
+                try:
+                    self._send_json(public_scenario_library_labels(rebuild_scenario_library_metadata()))
+                finally:
+                    LIBRARY_REBUILD_LOCK.release()
                 return
             # LOCAL_MONITOR_END
 
@@ -3139,7 +3384,10 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
         length = int(raw_length)
         if length < 0 or length > MAX_BODY_SIZE:
             raise ValueError("Request body is too large")
-        return self.rfile.read(length)
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("Incomplete request body; nothing was saved")
+        return body
 
     def _read_json(self) -> dict[str, object]:
         body = self._read_body()
@@ -3154,6 +3402,8 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if status == 503:
+            self.send_header("Retry-After", "2")
         self.end_headers()
         self.wfile.write(body)
 
@@ -3175,26 +3425,26 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
 
 
 def viewer_is_already_running() -> bool:
-    try:
-        with urlopen(f"{BASE_URL}/app.html", timeout=1.5) as response:
-            page = response.read(128 * 1024)
-        return b"Shiny Scenario Workshop" in page
-    except Exception:
-        return False
+    return probe_existing_viewer(BASE_URL, PROJECT_ROOT) == "same"
 
 
 def main() -> int:
     ensure_speaker_archive()
     handler = partial(ViewerRequestHandler, directory=str(PROJECT_ROOT))
     try:
-        server = ThreadingHTTPServer((HOST, PORT), handler)
-        server.daemon_threads = True
+        server = WorkshopHTTPServer((HOST, PORT), handler)
+        server.workspace_identity = workspace_id(PROJECT_ROOT)
     except OSError as error:
         if viewer_is_already_running():
-            webbrowser.open(APP_URL)
-            print("Shiny Scenario Workshop is already running. Opened it in your browser.")
+            if os.environ.get("SSV_NO_BROWSER") != "1":
+                webbrowser.open(APP_URL)
+            print("Shiny Scenario Workshop is already running from this folder.")
             return 0
         print(f"Could not start Shiny Scenario Workshop on port {PORT}: {error}")
+        print("The port may belong to another app, an older workshop, or another folder.")
+        print("No process was stopped. Do not close an exporting workshop.")
+        print("To use another port in cmd: set SSV_PORT=8001 then run start-viewer.cmd.")
+        print("The game userscript's local URLs must use the same port.")
         return 1
 
     print(f"Shiny Scenario Workshop: {APP_URL}")

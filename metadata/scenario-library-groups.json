@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-10-09T02:24:25+00:00",
+  "generatedAt": "2026-10-20T12:38:46+00:00",
   "cards": {
     "3004027": {
       "cardName": "【食堂のリトルアイドル】",
@@ -11354,6 +11354,56 @@
       "cardId": "2030130130",
       "label": "夏叶S卡・【誰か越しのあなた】",
       "source": "shinycolors.moe/card-event-id"
+    },
+    "3091009": {
+      "cardName": "【束の間ロアー】",
+      "rawCardName": "【束の間ロアー】七草はづき",
+      "characterId": "091",
+      "characterName": "叶月",
+      "cardType": "Support",
+      "cardId": "2040910100",
+      "label": "叶月S卡・【束の間ロアー】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3012028": {
+      "cardName": "【かさねいろ】",
+      "rawCardName": "【かさねいろ】杜野凛世",
+      "characterId": "012",
+      "characterName": "凛世",
+      "cardType": "Support",
+      "cardId": "2040120200",
+      "label": "凛世S卡・【かさねいろ】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3003030": {
+      "cardName": "【支え合えばどこまでも】",
+      "rawCardName": "【支え合えばどこまでも】八宮 めぐる",
+      "characterId": "003",
+      "characterName": "巡",
+      "cardType": "Support",
+      "cardId": "2030030160",
+      "label": "巡S卡・【支え合えばどこまでも】",
+      "source": "official-game-api"
+    },
+    "3026014": {
+      "cardName": "【CoMEDY】",
+      "rawCardName": "【CoMEDY】斑鳩 ルカ",
+      "characterId": "026",
+      "characterName": "路加",
+      "cardType": "Support",
+      "cardId": "2050260010",
+      "label": "路加S卡・【CoMEDY】",
+      "source": "official-game-api"
+    },
+    "2002023": {
+      "cardName": "【胸の奥に灯る】",
+      "rawCardName": "【胸の奥に灯る】風野 灯織",
+      "characterId": "002",
+      "characterName": "灯织",
+      "cardType": "Produce",
+      "cardId": "1050020010",
+      "label": "灯织P卡・【胸の奥に灯る】",
+      "source": "official-game-api"
     }
   },
   "activities": {
@@ -11849,11 +11899,11 @@
     }
   },
   "errors": [
-    "仍有 6 张卡尚无资料站卡名：2006020, 3002030, 3004028, 3009027, 3011027, 3027013"
+    "仍有 5 张卡尚无资料站卡名：2002023, 3003030, 3020023, 3021026, 3026014"
   ],
   "stats": {
-    "knownCardGroups": 1103,
-    "namedCardGroups": 1097,
+    "knownCardGroups": 1113,
+    "namedCardGroups": 1108,
     "knownActivityGroups": 98,
     "namedActivityGroups": 98
   }

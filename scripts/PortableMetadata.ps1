@@ -127,7 +127,7 @@ function Get-OfficialResourceRelative([string]$Kind, [string]$CardId) {
 function Complete-OfficialResourceRequest([string]$Kind, [string]$CardId) {
     $relative = Get-OfficialResourceRelative $Kind $CardId
     $destination = Resolve-AssetDestination $relative
-    if (-not [IO.File]::Exists($destination) -or (Get-Item -LiteralPath $destination).Length -lt 512) { return }
+    if (-not (Test-CardResourceFile $destination ($Kind -like '*movie*'))) { throw 'Card resource has not passed file validation' }
     $state = Read-MonitorState; $key = "$Kind/$CardId"; $saved = "assets/$relative"
     if ($state.resourceRequests.ContainsKey($key)) {
         $state.resourceRequests[$key].status = 'ready'
@@ -138,6 +138,10 @@ function Complete-OfficialResourceRequest([string]$Kind, [string]$CardId) {
     foreach ($row in @($state.cardResources.Values + $state.entries.Values)) {
         if ([string]$row.cardId -ne $CardId) { continue }
         $row["${prefix}SyncStatus"] = 'synced'; $row["${prefix}Saved"] = $saved
+        $row["${prefix}Status"] = 'available'
+        $row["${prefix}Verification"] = 'verified'
+        $releaseFields = Get-MonitorCardReleaseFields $row
+        foreach ($field in $releaseFields.Keys) { $row[$field] = $releaseFields[$field] }
     }
     Write-MonitorState $state
 }
@@ -145,7 +149,7 @@ function Complete-OfficialResourceRequest([string]$Kind, [string]$CardId) {
 function Request-OfficialCardResource([string]$Kind, [string]$CardId) {
     $relative = Get-OfficialResourceRelative $Kind $CardId
     $destination = Resolve-AssetDestination $relative
-    $ready = [IO.File]::Exists($destination) -and (Get-Item -LiteralPath $destination).Length -ge 512
+    $ready = Test-CardResourceFile $destination ($Kind -like '*movie*')
     $state = Read-MonitorState
     $active = $false
     try { $active = ([DateTime]::UtcNow - [DateTime]::Parse([string]$state.lastObservedAt).ToUniversalTime()).TotalMinutes -le 20 } catch {}
@@ -165,9 +169,42 @@ function Get-OfficialCardResourceRequests {
         try {
             $relative = Get-OfficialResourceRelative $row.kind $row.cardId
             $destination = Resolve-AssetDestination $relative
-            if ([IO.File]::Exists($destination) -and (Get-Item -LiteralPath $destination).Length -ge 512) { Complete-OfficialResourceRequest $row.kind $row.cardId }
-            else { $items += @{kind=$row.kind; cardId=$row.cardId; path=$relative} }
+            if (Test-CardResourceFile $destination ($row.kind -like '*movie*')) { Complete-OfficialResourceRequest $row.kind $row.cardId }
+            else { $items += @{kind=$row.kind; cardId=$row.cardId; path=$relative; requestedAt=$row.requestedAt} }
         } catch { continue }
     }
-    return @{items=$items; count=$items.Count}
+    return @{items=@($items | Sort-Object requestedAt -Descending); count=$items.Count}
+}
+
+function Get-OfficialResourceAttempts {
+    $file = Join-Path (Split-Path -Parent $MonitorState) 'official-resource-attempts.json'
+    $data = Read-JsonDataFile $file
+    return @{items=@($data.items | Where-Object { $null -ne $_ } | Select-Object -Last 200)}
+}
+
+function Save-OfficialResourceAttempt([object]$Payload) {
+    $id = [string]$Payload.cardId; $kind = [string]$Payload.kind
+    if ($id -notmatch '^\d{10}$') { throw 'Invalid card ID' }
+    $relative = Get-OfficialResourceRelative $kind $id
+    if ($Payload.phase -notin @('resolve', 'download', 'import', 'complete') -or $Payload.result -notin @('ready', 'retry')) { throw 'Invalid attempt result' }
+    $row = @{cardId=$id; kind=$kind; path=$relative; source='official-cdn-direct';
+        receivedAt=[DateTime]::UtcNow.ToString('o'); releaseWindow=($Payload.releaseWindow -eq $true)}
+    $code = [string]$Payload.errorCode
+    $row.errorCode = if ($code -cmatch '^[a-z-]{0,48}$') { $code } else { '' }
+    $row.responseKind = if ($Payload.responseKind -in @('html', 'image', 'video', 'other')) { [string]$Payload.responseKind } else { '' }
+    $row.hashPrefixed = ($Payload.hashPrefixed -eq $true)
+    foreach ($name in @('scriptVersion', 'attemptedAt', 'phase', 'result', 'reason', 'nextRetryAt', 'assetVersion')) {
+        $value = [string]$Payload.$name
+        $row[$name] = $value.Substring(0, [Math]::Min(180, $value.Length))
+    }
+    foreach ($pair in @(@('httpStatus', 599), @('bytes', 134217728), @('elapsedMs', 3600000))) {
+        $name = $pair[0]; [long]$value = $Payload.$name
+        if ($value -lt 0 -or $value -gt $pair[1]) { throw 'Invalid attempt metric' }
+        $row[$name] = $value
+    }
+    # Whitelist only: no raw URLs, request headers, cookies or error objects.
+    $items = @((Get-OfficialResourceAttempts).items) + @($row)
+    $file = Join-Path (Split-Path -Parent $MonitorState) 'official-resource-attempts.json'
+    Write-AtomicText $file ((@{items=@($items | Select-Object -Last 200)} | ConvertTo-Json -Depth 8) + "`n")
+    return @{recorded=$true}
 }

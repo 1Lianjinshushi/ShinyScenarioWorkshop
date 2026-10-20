@@ -2,6 +2,8 @@
 
 ## 分享者怎么发
 
+r19 同时提供[脚本固定安装链接](https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/ShinyScenarioUpdateMonitor.user.js)。旧版脚本须先通过此链接或 r19 包内入口更新一次到 0.9.10，之后由 Tampermonkey／Violentmonkey 按其设置检查更新；不用每次重下整个包。但本次新功能需要新版后端，请先升级完整包再更新脚本。GitHub 无法访问时用包内入口，在线更新稍后再检查。
+
 推荐只分享 GitHub Releases 中对应版本的两个文件：
 
 - `ShinyScenarioViewer-Portable-<版本号>.zip`
@@ -10,6 +12,8 @@
 不要把自己的 `translations/`、`exports/`、未清理的监听状态或已下载的剧情专属资源重新打进公开包。正式构建脚本只保留经过清理的资源库／更新日志基线，并移除维护者的未读标记、页游监听状态和资源请求队列；监听脚本本身会随完整分享版提供。便携包包含字体、播放器 UI、日志头像、交互音效和粒子等启动必需内容；20261009-r18 构建还会带上 Node.js、Playwright／playwright-core，但默认不带 FFmpeg／FFprobe，也不带浏览器。只有发布者完成再分发合规核查并显式使用 `-BundleOfflineRuntime`，构建包才会带上 FFmpeg／FFprobe。具体边界与第三方许可见 `DISTRIBUTION-NOTICE.md`、`THIRD-PARTY-NOTICES.md`。
 
 ## 收件人第一次使用
+
+2026-10-20 起的新构建内置 Python 并发服务，面向 Windows 10/11 x64，不需要安装系统 Python。`127.0.0.1` 是每位使用者自己的电脑；资源缺失时由其本机请求外部资源站，不会连接发布者电脑。
 
 1. 在 [GitHub Releases](https://github.com/1Lianjinshushi/ShinyScenarioWorkshop/releases/latest) 下载最新的 Portable ZIP；不要下载 GitHub 自动生成的 `Source code` 压缩包。
 2. 把 ZIP **完整解压**到一个可写文件夹，例如 `D:\ShinyScenarioWorkshop`。不要在压缩包预览窗口内直接运行。
@@ -34,6 +38,8 @@
 后台直出的完整操作和 FFmpeg／FFprobe 下载、配置方法，见便携包中的 `Offline-Export-Guide-ZH.pdf`。最省心的方式是把自己下载的 `ffmpeg.exe`、`ffprobe.exe` 放进解压后工坊的 `tools/` 文件夹，再重新启动；仅配置系统 `PATH` 不保证直出进程能找到它们。
 
 ## 新界面与后台直出
+
+慢速名称查询不再堵住本地保存与直出进度。服务端限制并发数量，拥挤时会提示稍后重试。双击两次不会另开同目录服务；若端口已被其他程序或旧版占用，不要在直出中关闭旧服务。需要换端口时，在 CMD 依次执行 `set SSV_PORT=8001` 和 `start-viewer.cmd`，并同步修改页游监听脚本中的本地 URL 端口。
 
 - **剧情资源库**：打开页游检查、补全全库名称、扫描状态、更新日志、完整资源库、整组 CSV 与卡图入口。
 - **翻译工作台**：载入剧情、导入 CSV、发言人译名、编辑与播放。切换入口不会清空当前内容。

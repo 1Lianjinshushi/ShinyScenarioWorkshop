@@ -101,13 +101,11 @@
     function implementationMarkup(node) {
         if (!node || !['produce-card', 'support-card', 'game-event'].includes(node.category)) return '';
         const rows = Array.isArray(node.children) ? node.children : [];
-        const implemented = rows.some(row => row.pageImplementationStatus === 'available'
-            || row.staticCardStatus === 'available'
-            || (node.category === 'game-event' && row.activityImplementationStatus === 'available'));
-        const unimplemented = rows.some(row => row.pageImplementationStatus === 'missing'
-            || row.staticCardStatus === 'missing'
-            || row.updateKind === 'preload'
-            || (node.category === 'game-event' && row.activityImplementationStatus === 'missing'));
+        const statuses = rows.map(row => node.category === 'game-event'
+            ? row.activityImplementationStatus || (row.updateKind === 'preload' ? 'missing' : 'pending')
+            : core.cardImplementationStatus(row));
+        const implemented = statuses.some(status => status === 'available');
+        const unimplemented = statuses.some(status => status === 'missing');
         const status = implemented ? '已实装' : unimplemented ? '未实装' : '待检测';
         const tone = implemented ? 'good' : unimplemented ? 'missing' : 'pending';
         return statusChipMarkup({ label: '页游实装状态', text: status, tone });
@@ -228,20 +226,23 @@
         const staticPath = String(row.staticCardPath || (produce
             ? `images/content/idols/card/${cardId}.jpg`
             : `images/content/support_idols/card/${cardId}.jpg`));
-        const staticUrl = `https://cf-static.shinycolors.moe/${staticPath}`;
+        const staticUrl = row.staticCardSyncStatus === 'synced'
+            ? `./assets/${staticPath}` : `https://cf-static.shinycolors.moe/${staticPath}`;
         const dynamicPath = produce
             ? String(row.dynamicCardPath || `movies/idols/card/${cardId}.mp4`) : '';
-        const dynamicUrl = dynamicPath ? `https://cf-static.shinycolors.moe/${dynamicPath}` : '';
+        const dynamicUrl = dynamicPath ? (row.dynamicCardSyncStatus === 'synced'
+            ? `./assets/${dynamicPath}` : `https://cf-static.shinycolors.moe/${dynamicPath}`) : '';
         const staticStatus = row.staticCardSyncStatus === 'synced'
             ? '已匹配并缓存到本地'
-            : row.staticCardStatus === 'available' ? '页游资源已匹配' : '页游资源待检测';
+            : row.staticCardSyncStatus === 'failed' ? '官方文件尚未下载成功；镜像可见不代表本地已缓存'
+                : ['available', 'listed'].includes(row.staticCardStatus) ? '已知逻辑路径；等待官方文件下载校验' : '页游资源待检测';
         const dynamicStatus = row.dynamicCardSyncStatus === 'synced'
             ? '已载入本地 MP4'
             : row.dynamicCardStatus === 'available' ? '页游资源已匹配；不后台下载' : '页游资源待检测';
         const movie = produce ? `<div class="monitor-card-resource" data-resource-kind="produce-movie" data-resource-path="${escapeHtml(dynamicPath)}">
             <div><b>动态卡图 MP4</b><span>${escapeHtml(dynamicStatus)}</span></div>
             <div class="monitor-card-resource-actions">
-                <a class="button-link" href="${escapeHtml(dynamicUrl)}" target="_blank" rel="noopener noreferrer">打开 MP4 原文件</a>
+                    <a class="button-link" href="${escapeHtml(dynamicUrl)}" target="_blank" rel="noopener noreferrer">${row.dynamicCardSyncStatus === 'synced' ? '打开本地 MP4' : '查看资源站 MP4（镜像）'}</a>
                 <label class="monitor-resource-upload"><input type="file" accept=".mp4,video/mp4"><span>${row.dynamicCardSyncStatus === 'synced' ? '替换本地 MP4' : '载入本地 MP4'}</span></label>
             </div>
         </div>` : '';
@@ -250,7 +251,7 @@
             <div class="monitor-card-resource" data-resource-kind="${produce ? 'produce-still' : 'support-still'}" data-resource-path="${escapeHtml(staticPath)}">
                 <div><b>静态卡图 JPG</b><span>${escapeHtml(staticStatus)}</span></div>
                 <div class="monitor-card-resource-actions">
-                    <a class="button-link" href="${escapeHtml(staticUrl)}" target="_blank" rel="noopener noreferrer">打开卡图原文件</a>
+                    <a class="button-link" href="${escapeHtml(staticUrl)}" target="_blank" rel="noopener noreferrer">${row.staticCardSyncStatus === 'synced' ? '打开本地卡图' : '查看资源站卡图（镜像）'}</a>
                 </div>
             </div>${movie}
         </section>`;
@@ -370,6 +371,9 @@
             row.cardName || '', row.storyTitle || '', row.activityLabel || '',
             row.pageImplementationStatus || '', row.activityImplementationStatus || '',
             row.cardId || '', row.staticCardStatus || '', row.dynamicCardStatus || '',
+            row.staticCardVerification || '', row.cardReleaseAt || '',
+            row.staticCardSyncStatus || '', row.dynamicCardSyncStatus || '',
+            row.staticCardSaved || '', row.dynamicCardSaved || '',
         ]);
         return JSON.stringify({
             initialized: Boolean(data.initialized),
@@ -403,7 +407,7 @@
                 ? `便携包内置资源库快照：${localTime(data.lastObservedAt)}　资源版本：${data.assetVersion || '未报告'}。本包不含页游监听脚本；刷新列表只读取包内现有记录。${enrichmentText}`
                 : '本便携包不含页游监听脚本，当前也没有可读取的资源库快照。'
             : data.initialized
-                ? `最近扫描：${localTime(data.lastObservedAt)}　资源版本：${data.assetVersion || '未报告'}。监听脚本每 10 分钟检查；存在待实装卡时还会在每天 23:02 专门复查。页游标签不必置于前台，但不能被浏览器休眠或丢弃。${enrichmentText}`
+                ? `最近完整同步：${localTime(data.lastObservedAt)}　资源版本：${data.assetVersion || '未报告'}。每分钟查资源版本，每 10 分钟完整同步；北京时间 23:00～23:05 短间隔复查待下载静态图。已匹配卡 ID 无须打开卡剧情，新卡图发现及缓存完成分别提醒。页游标签不能被浏览器休眠或丢弃。${enrichmentText}`
                 : listenerText || '安装／更新监听脚本后，只需刷新一次已登录的页游。脚本会被动读取资源清单，并结合公开主数据补全卡名与剧情标题；它不主动调用页游认证接口。首次扫描只建立基线，不会把已有剧情全部报成更新。';
 
         const rows = applyLibraryLabels(data.items);

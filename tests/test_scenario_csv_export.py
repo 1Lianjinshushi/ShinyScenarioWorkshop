@@ -492,7 +492,7 @@ class ScenarioCsvExportTests(unittest.TestCase):
             }
             SERVER.MONITOR_STATE.write_text(json.dumps(state), encoding="utf-8")
             migrated = SERVER.read_monitor_state()
-        self.assertEqual(migrated["version"], 6)
+        self.assertEqual(migrated["version"], SERVER.MONITOR_STATE_VERSION)
         self.assertFalse(migrated["entries"]["produce_events/201102101"]["updateDetectedAt"])
         self.assertEqual(
             migrated["entries"]["produce_events/301302801"]["updateKind"], "preload"
@@ -548,7 +548,7 @@ class ScenarioCsvExportTests(unittest.TestCase):
         migrated = SERVER.migrate_monitor_state(state)
         old = migrated["entries"]["produce_events/300301002"]
         recovered = migrated["entries"]["produce_events/300502501"]
-        self.assertEqual(migrated["version"], 6)
+        self.assertEqual(migrated["version"], SERVER.MONITOR_STATE_VERSION)
         self.assertFalse(old["updateDetectedAt"])
         self.assertFalse(old["unread"])
         self.assertEqual(old["updateKind"], "baseline")
@@ -641,7 +641,7 @@ class ScenarioCsvExportTests(unittest.TestCase):
         }
         migrated = SERVER.migrate_monitor_state(state)
         row = migrated["entries"]["produce_events/301302801"]
-        self.assertEqual(migrated["version"], 6)
+        self.assertEqual(migrated["version"], SERVER.MONITOR_STATE_VERSION)
         self.assertEqual(row["updateDetectedAt"], "2026-08-07T06:00:00+00:00")
         self.assertEqual(row["updateKind"], "recovered")
         self.assertFalse(row["implementationChanges"])

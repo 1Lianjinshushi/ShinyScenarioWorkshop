@@ -6,6 +6,8 @@ output/
 tmp/
 translations/
 __pycache__/
+tools/python-*-embed-*.zip
+tools/python/
 tests/__pycache__/
 docs/Quick-Guide-ZH.pdf
 001.png
@@ -21,4 +23,5 @@ popup_idol.png
 popup_te.png
 # LOCAL_MONITOR_BEGIN
 monitor/game-update-state.json
+monitor/official-resource-attempts.json
 # LOCAL_MONITOR_END

@@ -346,7 +346,8 @@ const implementedSupport = implemented.find(item => item.eventId === '300502501'
 assert.strictEqual(implementedSupport.scenarioStatus, 'available');
 assert.strictEqual(implementedSupport.metadataStatus, 'available');
 assert.strictEqual(implementedSupport.staticCardPath, 'images/content/support_idols/card/3005025.jpg');
-assert.strictEqual(implementedSupport.staticCardStatus, 'available');
+assert.strictEqual(implementedSupport.staticCardStatus, 'listed');
+assert.strictEqual(implementedSupport.pageImplementationStatus, 'pending');
 assert.strictEqual(implementedSupport.dynamicCardStatus, 'not-applicable');
 const implementedSpecial = implemented.find(item => item.eventType === 'special_communications');
 assert.strictEqual(implementedSpecial.metadataStatus, 'not-applicable');
@@ -356,16 +357,23 @@ assert.deepStrictEqual(monitor.extractCardResources([
     'images/content/support_idols/card/2040050120.jpg',
 ]), [{
     key: 'Produce/1040100200', cardType: 'Produce', cardId: '1040100200',
-    staticCardStatus: 'available', dynamicCardStatus: 'available',
+    staticCardStatus: 'listed', dynamicCardStatus: 'listed',
     implementationSource: 'official-game-asset-map',
     staticCardPath: 'images/content/idols/card/1040100200.jpg',
     dynamicCardPath: 'movies/idols/card/1040100200.mp4',
 }, {
     key: 'Support/2040050120', cardType: 'Support', cardId: '2040050120',
-    staticCardStatus: 'available', dynamicCardStatus: 'not-applicable',
+    staticCardStatus: 'listed', dynamicCardStatus: 'not-applicable',
     implementationSource: 'official-game-asset-map',
     staticCardPath: 'images/content/support_idols/card/2040050120.jpg',
 }]);
+const release = Date.parse('2026-10-18T23:00:00+08:00');
+const rinze = { cardReleaseAt: '2026-10-18T23:00:00+08:00', staticCardStatus: 'available', pageImplementationStatus: 'available' };
+assert.strictEqual(monitor.cardImplementationStatus(rinze, release - 1), 'missing');
+assert.strictEqual(monitor.cardImplementationStatus({ ...rinze, staticCardVerification: 'verified' }, release - 1), 'missing');
+assert.strictEqual(monitor.cardImplementationStatus(rinze, release), 'pending', 'passing release time does not verify a file');
+assert.strictEqual(monitor.cardImplementationStatus({ ...rinze, staticCardVerification: 'verified' }, release), 'available');
+assert.strictEqual(monitor.cardImplementationStatus({ staticCardStatus: 'available', pageImplementationStatus: 'available', staticCardSyncStatus: 'synced' }), 'pending', 'legacy green flags cannot bypass byte verification');
 assert.strictEqual(
     monitor.displayLine(Object.assign({}, entries.find(item => item.eventId === '300502501'), metadata[0])),
     '田中摩美美 - 【テストカード】田中摩美々 - 300502501 - 01.テスト',

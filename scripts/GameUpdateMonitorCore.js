@@ -1175,21 +1175,21 @@
             let match = path.match(/^images\/content\/idols\/card\/([A-Za-z0-9_-]+)\.jpg$/i);
             if (match) {
                 const row = ensure('Produce', match[1]);
-                row.staticCardStatus = 'available';
+                row.staticCardStatus = 'listed';
                 row.staticCardPath = path;
                 continue;
             }
             match = path.match(/^images\/content\/support_idols\/card\/([A-Za-z0-9_-]+)\.jpg$/i);
             if (match) {
                 const row = ensure('Support', match[1]);
-                row.staticCardStatus = 'available';
+                row.staticCardStatus = 'listed';
                 row.staticCardPath = path;
                 continue;
             }
             match = path.match(/^movies\/idols\/card\/([A-Za-z0-9_-]+)\.mp4$/i);
             if (match) {
                 const row = ensure('Produce', match[1]);
-                row.dynamicCardStatus = 'available';
+                row.dynamicCardStatus = 'listed';
                 row.dynamicCardPath = path;
             }
         }
@@ -1221,17 +1221,15 @@
             row.staticCardPath = resourcePaths.staticPath;
             row.dynamicCardPath = resourcePaths.dynamicPath;
             row.staticCardStatus = resourcePaths.staticPath
-                ? (paths.has(resourcePaths.staticPath) ? 'available' : 'missing')
+                ? (paths.has(resourcePaths.staticPath) ? 'listed' : 'missing')
                 : 'pending';
             row.dynamicCardStatus = row.cardType === 'Support'
                 ? 'not-applicable'
                 : resourcePaths.dynamicPath
-                    ? (paths.has(resourcePaths.dynamicPath) ? 'available' : 'missing')
+                    ? (paths.has(resourcePaths.dynamicPath) ? 'listed' : 'missing')
                     : 'pending';
             row.implementationSource = 'official-game-asset-map';
-            row.pageImplementationStatus = row.staticCardStatus === 'available'
-                ? 'available'
-                : row.staticCardStatus === 'missing' ? 'missing' : 'pending';
+            row.pageImplementationStatus = row.staticCardStatus === 'missing' ? 'missing' : 'pending';
             return row;
         });
     }
@@ -1257,6 +1255,15 @@
             storyTitle: String(item.title || ''),
             metadataSource: 'official-game-api',
         }));
+    }
+
+    function cardImplementationStatus(row, now = Date.now()) {
+        if (Date.parse(row.cardReleaseAt || '') > now) return 'missing';
+        if (row.staticCardVerification === 'verified') return 'available';
+        if (row.staticCardStatus === 'missing' || row.updateKind === 'preload') return 'missing';
+        // Legacy pageImplementationStatus/available and local synced flags
+        // alone are not evidence. Only the server verifies the actual bytes.
+        return 'pending';
     }
 
     function extractMetadataFromApi(path, body) {
@@ -1306,6 +1313,7 @@
         cardResourcePaths,
         extractCardResources,
         applyImplementationStatus,
+        cardImplementationStatus,
         extractMetadataFromApi,
         displayLine,
     };

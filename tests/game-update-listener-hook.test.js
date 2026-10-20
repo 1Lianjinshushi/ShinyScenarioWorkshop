@@ -14,11 +14,16 @@ fakeMovie.set(Buffer.from('ftyp'), 4);
 
 const sandbox = {
     console,
+    Date: class extends Date {
+        constructor(...args) { super(...(args.length ? args : [Date.UTC(2026, 9, 18, 12)])); }
+        static now() { return Date.UTC(2026, 9, 18, 12); }
+    },
+    AbortController,
     officialActionCalls: 0,
     setTimeout,
     clearTimeout,
     setInterval: () => 0,
-    location: { href: 'https://shinycolors.enza.fun/', protocol: 'https:' },
+    location: { href: 'https://shinycolors.enza.fun/home', pathname: '/home', protocol: 'https:' },
     primEnv: { ASSET_ROOT: 'https://assets.example.test/', ENABLE_CRYPTO: true },
     async fetch(url) {
         requests.push({ url, body: null, officialFetch: true });
@@ -81,7 +86,14 @@ var assetUrls=[
   'images/content/idols/card/1040060140.jpg'
 ];
 var m={
-  1:function(e,t,n){n(7654);n(7655);n(7656);n(85674);n(9876)},
+  1:function(e,t,n){n(96525);n(7654);n(7655);n(7656);n(9876);n(85674)},
+  96525:function(e,t,n){
+    'x-sessionid'; 'decodeResponse'; '_addQueue'; '_encryptRequest';
+    t.A={_addQueue:function(){},get:async function(route){
+      if(route!=='hashResources') throw new Error('unexpected authenticated route');
+      return {body:{idols:[{id:'1040270990',hash:'abcdef0123456789abcdef0123456789'}],supportIdols:[]}};
+    }};
+  },
   85674:function(e,t,n){
     'invalid path'; 'encryptPath'; 'ENABLE_CRYPTO';
     t.A=function(url){return url.replace('https://assets.example.test/', 'https://assets.example.test/encrypted/')};
@@ -167,13 +179,13 @@ setTimeout(() => {
     assert(['pending', 'available'].includes(support.staticCardStatus));
     assert.strictEqual(observation.body.resources.length, 2);
     const initialSupportResource = observation.body.resources.find(item => item.cardId === '2040050120');
-    assert.strictEqual(initialSupportResource.staticCardStatus, 'available');
+    assert.strictEqual(initialSupportResource.staticCardStatus, 'listed');
     const officialUpload = requests.find(item => item.url.includes('/api/import-official-card-resource')
         && item.url.includes('kind=produce-movie') && item.url.includes('id=1040270990'));
     assert(officialUpload, 'a queued playback request should download the official movie');
     assert.strictEqual(officialUpload.body.byteLength, 1024);
     assert(requests.some(item => item.officialFetch
-        && item.url.includes('/encrypted/movies/idols/card/1040270990.mp4')));
+        && item.url.includes('/encrypted/movies/idols/card/abcdef0123456789abcdef0123456789_1040270990.mp4')));
     const latestObservation = observations[observations.length - 1];
     assert.strictEqual(vm.runInContext('officialActionCalls', context), 0,
         'startup monitoring must not call authenticated page-game card APIs');
@@ -183,15 +195,15 @@ setTimeout(() => {
         'the listener must not wrap a session request resolver');
     assert.strictEqual(vm.runInContext('apiResolveResult.body.session', context), 'unchanged');
     assert.strictEqual(vm.runInContext('functionCallRestored', context), true,
-        'the temporary loader probe must be restored as soon as the asset map is found');
+        'the temporary loader probe must capture the resolver loaded AFTER the map, then restore');
     assert.strictEqual(vm.runInContext('Array.prototype.push===nativeArrayPush', context), true,
         'the native Array.prototype.push identity must still hold after async monitoring work');
     assert.strictEqual(vm.runInContext('Function.prototype.call===nativeFunctionCall', context), true,
         'the loader probe must remain restored after async monitoring work');
     const movie = latestObservation.body.resources.find(item => item.cardId === '1040270990');
-    assert.strictEqual(movie.dynamicCardStatus, 'available');
-    assert.strictEqual(movie.dynamicCardSyncStatus, 'synced');
-    assert.strictEqual(movie.implementationSource, 'official-game-direct-on-demand');
+    assert.strictEqual(movie.dynamicCardStatus, 'listed');
+    // The server records download completion; discovery is not delayed by media.
+    assert.strictEqual(latestObservation.body.compactResponse, true);
     console.log('game-update-listener-hook: PASS');
     process.exit(0);
 }, 300);

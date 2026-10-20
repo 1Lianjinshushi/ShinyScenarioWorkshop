@@ -53622,6 +53622,118 @@
       "cardName": "【誰か越しのあなた】有栖川夏葉",
       "cardId": "2030130130",
       "source": "shinycolors.moe"
+    },
+    "produce_events/309100901": {
+      "eventType": "produce_events",
+      "eventId": "309100901",
+      "storyTitle": "Grrr",
+      "cardName": "【束の間ロアー】七草はづき",
+      "cardId": "2040910100",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/301202801": {
+      "eventType": "produce_events",
+      "eventId": "301202801",
+      "storyTitle": "はらり、と",
+      "cardName": "【かさねいろ】杜野凛世",
+      "cardId": "2040120200",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/300303001": {
+      "eventType": "produce_events",
+      "eventId": "300303001",
+      "storyTitle": "楽しむための準備",
+      "cardName": "【支え合えばどこまでも】八宮 めぐる",
+      "cardId": "2030030160",
+      "source": "official-game-api"
+    },
+    "produce_events/300303002": {
+      "eventType": "produce_events",
+      "eventId": "300303002",
+      "storyTitle": "３人寄れば、大丈夫！",
+      "cardName": "【支え合えばどこまでも】八宮 めぐる",
+      "cardId": "2030030160",
+      "source": "official-game-api"
+    },
+    "produce_events/302601401": {
+      "eventType": "produce_events",
+      "eventId": "302601401",
+      "storyTitle": "おにぎりのけじめ",
+      "cardName": "【CoMEDY】斑鳩 ルカ",
+      "cardId": "2050260010",
+      "source": "official-game-api"
+    },
+    "produce_events/302601402": {
+      "eventType": "produce_events",
+      "eventId": "302601402",
+      "storyTitle": "抗・季節外れトリック",
+      "cardName": "【CoMEDY】斑鳩 ルカ",
+      "cardId": "2050260010",
+      "source": "official-game-api"
+    },
+    "produce_events/302601403": {
+      "eventType": "produce_events",
+      "eventId": "302601403",
+      "storyTitle": "狐と狸とうさぎとリス",
+      "cardName": "【CoMEDY】斑鳩 ルカ",
+      "cardId": "2050260010",
+      "source": "official-game-api"
+    },
+    "produce_events/302601404": {
+      "eventType": "produce_events",
+      "eventId": "302601404",
+      "storyTitle": "戯れ",
+      "cardName": "【CoMEDY】斑鳩 ルカ",
+      "cardId": "2050260010",
+      "source": "official-game-api"
+    },
+    "produce_events/200202301": {
+      "eventType": "produce_events",
+      "eventId": "200202301",
+      "storyTitle": "一歩踏み出した先には",
+      "cardName": "【胸の奥に灯る】風野 灯織",
+      "cardId": "1050020010",
+      "source": "official-game-api"
+    },
+    "produce_events/200202302": {
+      "eventType": "produce_events",
+      "eventId": "200202302",
+      "storyTitle": "手探りの正解は",
+      "cardName": "【胸の奥に灯る】風野 灯織",
+      "cardId": "1050020010",
+      "source": "official-game-api"
+    },
+    "produce_events/200202303": {
+      "eventType": "produce_events",
+      "eventId": "200202303",
+      "storyTitle": "努力の味は",
+      "cardName": "【胸の奥に灯る】風野 灯織",
+      "cardId": "1050020010",
+      "source": "official-game-api"
+    },
+    "produce_events/200202304": {
+      "eventType": "produce_events",
+      "eventId": "200202304",
+      "storyTitle": "気づいた時には",
+      "cardName": "【胸の奥に灯る】風野 灯織",
+      "cardId": "1050020010",
+      "source": "official-game-api"
+    },
+    "produce_events/200202311": {
+      "eventType": "produce_events",
+      "eventId": "200202311",
+      "storyTitle": "心が軽くなる魔法は",
+      "cardName": "【胸の奥に灯る】風野 灯織",
+      "cardId": "1050020010",
+      "source": "official-game-api"
+    },
+    "produce_events/200202312": {
+      "eventType": "produce_events",
+      "eventId": "200202312",
+      "storyTitle": "抱きしめたものは",
+      "cardName": "【胸の奥に灯る】風野 灯織",
+      "cardId": "1050020010",
+      "source": "official-game-api"
     }
   }
 }
