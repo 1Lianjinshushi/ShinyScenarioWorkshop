@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shiny Colors 剧情更新监听器
 // @namespace    shiny-scenario-workshop
-// @version      0.9.10
+// @version      0.9.12
 // @updateURL    https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/ShinyScenarioUpdateMonitor.meta.js
 // @downloadURL  https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/ShinyScenarioUpdateMonitor.user.js
 // @description  轻量监听剧情清单与卡资源；HOME 页通过原生队列低频补全官方卡名与小标题，无需打开卡剧情。
@@ -22,30 +22,85 @@
 (function () {
     'use strict';
 
-    const LOCAL_OBSERVATION_URL = 'http://127.0.0.1:8000/api/game-update-observation';
-    const LOCAL_STATUS_URL = 'http://127.0.0.1:8000/api/game-update-status';
-    const LOCAL_OFFICIAL_RESOURCE_URL = 'http://127.0.0.1:8000/api/import-official-card-resource';
-    const LOCAL_OFFICIAL_REQUESTS_URL = 'http://127.0.0.1:8000/api/official-card-resource-requests';
-    const LOCAL_ATTEMPTS_URL = 'http://127.0.0.1:8000/api/official-card-resource-attempts';
-    const LOCAL_WORKSHOP_URL = 'http://127.0.0.1:8000/app.html#game-update-monitor';
-    const KNOWN_KEY = 'shiny-scenario-monitor-known-v1';
-    const KNOWN_RESOURCES_KEY = 'shiny-scenario-monitor-card-resources-v1';
-    const NOTIFIED_DOWNLOADS_KEY = 'shiny-scenario-monitor-card-downloads-v1';
-    const DATASITE_CHECK_KEY = 'shiny-scenario-monitor-datasite-check-v1';
-    const METADATA_CACHE_KEY = 'shiny-scenario-monitor-metadata-v1';
-    const PENDING_CARD_COUNT_KEY = 'shiny-scenario-monitor-pending-card-count-v1';
-    const NIGHTLY_CHECK_KEY = 'shiny-scenario-monitor-nightly-check-v1';
+    const PORT_KEY = 'shiny-scenario-workshop-local-port';
+    function portNumber(text) {
+        const digits = String(text ?? '').trim();
+        if (!/^\d{1,5}$/.test(digits)) return 0;
+        const value = Number(digits);
+        return value >= 1 && value <= 65535 ? value : 0;
+    }
+    const port = portNumber(GM_getValue(PORT_KEY, 8000)) || 8000;
+    // Only a port number may be suggested. Never take a hostname, full URL,
+    // query string or callback from the game. No game data is sent by this check.
+    async function switchLocalPort(next) {
+        const health = 'http://127.0.0.1:' + next + '/api/health';
+        const verified = await new Promise(resolve => {
+            try { GM_xmlhttpRequest({
+                method: 'GET', url: health, anonymous: true, redirect: 'error', timeout: 4000,
+                onload: r => {
+                    try {
+                        const identity = JSON.parse(r.responseText);
+                        resolve(r.status === 200 && (!r.finalUrl || r.finalUrl === health)
+                            && identity.service === 'shiny-scenario-workshop' && identity.protocol === 1);
+                    } catch (_) { resolve(false); }
+                },
+                onerror: () => resolve(false), onabort: () => resolve(false), ontimeout: () => resolve(false),
+            }); } catch (_) { resolve(false); }
+        });
+        if (!verified) {
+            window.alert('端口 ' + next + ' 没有返回工坊身份。未更改设置；请确认工坊启动窗口中的地址。');
+            return;
+        }
+        GM_setValue(PORT_KEY, next);
+        if (portHint && portNumber(portHint[1]) !== next) {
+            history.replaceState(history.state, '', location.pathname + location.search);
+        }
+        location.reload();
+    }
+    const portHint = /^#ssv-workshop-port=(\d{1,5})$/.exec(location.hash || '');
+    const suggestedPort = portNumber(portHint?.[1]);
+    if (suggestedPort && suggestedPort !== port) {
+        const choose = () => {
+            if (window.confirm('工坊链接指定本机端口 ' + suggestedPort + '，当前监听端口为 ' + port
+                + '。确认与工坊地址栏一致后，是否验证并切换？成功后会刷新本页。')) {
+                void switchLocalPort(suggestedPort);
+            }
+        };
+        GM_registerMenuCommand('确认工坊回传端口 ' + suggestedPort, choose);
+        choose();
+        return; // Never fall back to writing the inventory to a different service.
+    }
+    const LOCAL_BASE = 'http://127.0.0.1:' + port;
+    // Preserve existing discoveries on upgrade; don't share acknowledgements across installations.
+    const stateKey = key => port === 8000 ? key : key + ':port:' + port;
+    const LOCAL_OBSERVATION_URL = LOCAL_BASE + '/api/game-update-observation';
+    const LOCAL_STATUS_URL = LOCAL_BASE + '/api/game-update-status';
+    const LOCAL_OFFICIAL_RESOURCE_URL = LOCAL_BASE + '/api/import-official-card-resource';
+    const LOCAL_OFFICIAL_REQUESTS_URL = LOCAL_BASE + '/api/official-card-resource-requests';
+    const LOCAL_ATTEMPTS_URL = LOCAL_BASE + '/api/official-card-resource-attempts';
+    const LOCAL_WORKSHOP_URL = LOCAL_BASE + '/app.html#game-update-monitor';
+    const KNOWN_KEY = stateKey('shiny-scenario-monitor-known-v1');
+    const KNOWN_RESOURCES_KEY = stateKey('shiny-scenario-monitor-card-resources-v1');
+    const RESOURCE_RECEIPTS_KEY = stateKey('shiny-scenario-monitor-resource-notices-v1');
+    const NOTIFIED_DOWNLOADS_KEY = stateKey('shiny-scenario-monitor-card-downloads-v1');
+    const DATASITE_CHECK_KEY = stateKey('shiny-scenario-monitor-datasite-check-v1');
+    const METADATA_CACHE_KEY = stateKey('shiny-scenario-monitor-metadata-v1');
+    const PENDING_CARD_COUNT_KEY = stateKey('shiny-scenario-monitor-pending-card-count-v1');
+    const NIGHTLY_CHECK_KEY = stateKey('shiny-scenario-monitor-nightly-check-v1');
     const DATASITE_API_ROOT = 'https://api.shinycolors.moe';
     const CHECK_INTERVAL = 10 * 60 * 1000;
     const INVENTORY_INTERVAL = 60 * 1000;
     const RESOURCE_POLL_INTERVAL = 10 * 1000;
     const RETRY_INTERVAL = 15 * 1000;
     const MAX_RETRIES = 20;
-    const SCRIPT_VERSION = '0.9.10';
-    const OFFICIAL_TITLES_KEY = 'shiny-scenario-monitor-official-titles-v1';
+    const MANUAL_READY_WAIT = 90 * 1000;
+    const MANUAL_WAIT_KEY = stateKey('shiny-scenario-monitor-manual-inventory-wait-v1');
+    const SCRIPT_VERSION = '0.9.12';
+    const LOCAL_OBSERVATION_TIMEOUT = 120000;
+    const OFFICIAL_TITLES_KEY = stateKey('shiny-scenario-monitor-official-titles-v1');
     const TITLE_CACHE_TTL = 6 * 60 * 60 * 1000;
     const TITLE_QUEUE_LIMIT = 80;
-    const TITLE_PROBE_KEY = 'shiny-scenario-monitor-title-probe-v1';
+    const TITLE_PROBE_KEY = stateKey('shiny-scenario-monitor-title-probe-v1');
     const TITLE_PROBE_CARD = '1050020010';
     const TITLE_PROBE_HASH = '#ssv-title-probe';
     const ASSET_MODULE_HINT = 5431;
@@ -87,6 +142,7 @@
     let assetMap = null;
     const unavailableAssetMaps = new WeakMap();
     let retryCount = 0;
+    let inventoryRetryTimer = null;
     let syncTimer = 0;
     let discoveryTimer = 0;
     let nightlyTimer = 0;
@@ -115,8 +171,15 @@
     const titleCache = new Map();
     const titlePendingRows = new Map();
     const committedTitleCards = new Set();
-    let scanInFlight = false;
+    let scanInFlight = null;
+    let queuedForcedScan = false;
+    let manualCheck = null;
+    let manualWait = null;
+    let pendingInventory = null;
+    let warnedInventoryDelivery = false;
     let resourceSyncInFlight = false;
+    let waitingForResourceLogin = false;
+    let readyRouteDuringResourcePoll = false;
     let datasiteInFlight = false;
     let inventoryVersion = null;
     let inventoryResources = [];
@@ -134,15 +197,16 @@
 
     function sendLocal(url, payload, callbacks = {}) {
         try {
-            GM_xmlhttpRequest({
+            return GM_xmlhttpRequest({
                 method: 'POST',
                 url,
                 headers: { 'Content-Type': 'application/json' },
                 data: JSON.stringify(payload),
-                timeout: 10000,
+                timeout: callbacks.timeout || 10000,
                 onload: callbacks.onload || (() => {}),
                 onerror: callbacks.onerror || (() => {}),
                 ontimeout: callbacks.ontimeout || callbacks.onerror || (() => {}),
+                onabort: callbacks.onabort || callbacks.onerror || (() => {}),
             });
         } catch (_) {
             callbacks.onerror?.();
@@ -174,7 +238,7 @@
 
     async function syncCommunityResource(kind, cardId) {
         return requestJson(
-            `http://127.0.0.1:8000/api/fetch-card-resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(cardId)}`,
+            `${LOCAL_BASE}/api/fetch-card-resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(cardId)}`,
             {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -553,6 +617,12 @@
         return String(targetWindow.location?.pathname || '').replace(/\/$/, '') === '/home';
     }
 
+    function onResourceLoginRoute() {
+        const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        const route = String(targetWindow.location?.pathname || '');
+        return !route || route === '/' || /(?:^|\/)(?:login|login_callback)(?:\/|$)/.test(route);
+    }
+
     function persistOfficialTitleState() {
         GM_setValue(OFFICIAL_TITLES_KEY, {
             jobs: [...titleJobs.values()],
@@ -824,8 +894,7 @@
         if (resourceHashVersion === inventoryVersion && resourceHashes.has(key)) return resourceHashes.get(key);
         // The game's own GET queue owns encryption, session rotation and ordering.
         // Never duplicate its headers, wrap its responses, or call ownership APIs.
-        const route = String(targetWindow.location?.pathname || '');
-        if (!route || route === '/' || /(?:^|\/)(?:login|login_callback)(?:\/|$)/.test(route)) {
+        if (onResourceLoginRoute()) {
             throw resourceError('hash-not-ready', '等待页游进入已登录页面后读取全局资源 hash');
         }
         const client = findResourceHashClient();
@@ -1015,7 +1084,7 @@
         const pending = (Array.isArray(requests) ? [...requests] : []).sort((a, b) =>
             Number(b.kind.endsWith('-still')) - Number(a.kind.endsWith('-still'))
             || (resourceRetries.get(`${a.kind}/${a.cardId}`)?.at || 0) - (resourceRetries.get(`${b.kind}/${b.cardId}`)?.at || 0));
-        const completed = [];
+        let anyCompleted = false;
         let attempts = 0;
         for (const request of pending) {
             const key = `${request.kind}/${request.cardId}`;
@@ -1025,7 +1094,7 @@
             // A long on-demand movie must not start in front of release stills.
             if (release.warm && request.kind.includes('movie')) continue;
             if (retry && Date.now() < (retry.serverAfter || 0)) continue;
-            if (retry && retry.requestedAt === request.requestedAt
+            if (retry && !retry.waitingForLogin && retry.requestedAt === request.requestedAt
                 && Date.now() < (rapid
                     ? (retry.at < release.start ? release.start : retry.at + RESOURCE_POLL_INTERVAL)
                     : retry.after)) continue;
@@ -1040,14 +1109,29 @@
                 row[job.savedField] = String(saved.saved || `assets/${job.path}`);
                 row.implementationSource = 'official-game-direct-on-demand';
                 resourceRetries.delete(key);
-                completed.push({ ...row, kind: job.kind, key });
+                anyCompleted = true;
                 enqueueOfficialTitle(row.cardType, row.cardId);
                 recordResourceAttempt(request, { phase: 'complete', result: 'ready', path: job.path,
                     attemptedAt: new Date(startedAt).toISOString(),
                     httpStatus: saved.httpStatus, bytes: saved.bytes, elapsedMs: Date.now() - startedAt,
                     hashPrefixed: saved.hashPrefixed, responseKind: saved.responseKind,
                     releaseWindow: rapid, assetVersion: inventoryVersion || '' });
+                // The verified local write is the readiness boundary. Do not make
+                // a still wait for the next movie in this batch or for title lookup.
+                try { notifyDownloadedResources([{ ...row, kind: job.kind, key }]); } catch (_) {}
             } catch (error) {
+                if (error.resourceCode === 'hash-not-ready') {
+                    // No network failure happened. Preserve the previous network failure count
+                    // and queue priority; one login gate suffices for this whole page.
+                    waitingForResourceLogin = true;
+                    resourceRetries.set(key, { ...retry, waitingForLogin: true, at: retry?.at || 0,
+                        failures: retry?.failures || 0, requestedAt: request.requestedAt });
+                    recordResourceAttempt(request, { phase: 'resolve', result: 'retry', path: job.path,
+                        attemptedAt: new Date(startedAt).toISOString(), errorCode: error.resourceCode,
+                        reason: '等待页游完成登录；进入 HOME 后继续', elapsedMs: Date.now() - startedAt,
+                        nextRetryAt: '', releaseWindow: rapid, assetVersion: inventoryVersion || '' });
+                    break;
+                }
                 const failures = (retry ? retry.failures : 0) + 1;
                 const now = Date.now();
                 const after = now + (rapid ? RESOURCE_POLL_INTERVAL
@@ -1062,7 +1146,6 @@
                     hashPrefixed: error.hashPrefixed, responseKind: error.responseKind,
                     reason: error.resourceCode === 'html-response' ? '官方地址返回 HTML 页面，并非图片或视频'
                         : error.resourceCode.startsWith('hash-') ? ({
-                            'hash-not-ready': '等待页游进入已登录页面',
                             'hash-client-missing': '页游原生资源索引队列尚未就绪',
                             'hash-response-invalid': '全局资源 hash 索引结构无效',
                             'hash-request-failed': '全局资源 hash 请求失败',
@@ -1076,8 +1159,7 @@
                 console.warn(`[ShinyScenarioMonitor] on-demand ${request.kind}/${request.cardId} sync failed`, error);
             }
         }
-        if (completed.length) await processOfficialTitleQueue();
-        notifyDownloadedResources(completed);
+        if (anyCompleted) void processOfficialTitleQueue();
         return resources;
     }
 
@@ -1085,8 +1167,11 @@
         if (resourceSyncInFlight) return resourceHint || inventoryResources;
         const manager = managerHint || assetMap;
         const resources = resourceHint || inventoryResources;
-        if (!manager) return resources;
+        const startedAtLogin = onResourceLoginRoute();
+        if (!manager || (waitingForResourceLogin && startedAtLogin)) return resources;
         resourceSyncInFlight = true;
+        waitingForResourceLogin = false;
+        readyRouteDuringResourcePoll = false;
         try {
             const payload = await requestJson(LOCAL_OFFICIAL_REQUESTS_URL, { timeout: 5000 });
             const requests = payload && Array.isArray(payload.items) ? payload.items : [];
@@ -1102,7 +1187,27 @@
         } catch (error) {
             console.warn('[ShinyScenarioMonitor] on-demand resource queue failed', error);
             return resources;
-        } finally { resourceSyncInFlight = false; }
+        } finally {
+            resourceSyncInFlight = false;
+            // Navigation can commit between the page-state check and its async rejection.
+            // Retry once after that transition, not after ordinary network errors.
+            if ((startedAtLogin || readyRouteDuringResourcePoll) && waitingForResourceLogin && !onResourceLoginRoute()) {
+                void processPendingOfficialResourceRequests(manager, resources);
+            }
+        }
+    }
+
+    function installResourceLoginWake() {
+        const wake = () => {
+            if (onResourceLoginRoute()) return;
+            if (resourceSyncInFlight) readyRouteDuringResourcePoll = true;
+            else if (waitingForResourceLogin) void processPendingOfficialResourceRequests();
+        };
+        // Covers SPA push/replaceState on Chromium. The normal bounded queue poll
+        // remains the fallback; don't hook history or start another interval.
+        window.navigation?.addEventListener?.('currententrychange', wake);
+        window.addEventListener?.('popstate', wake);
+        window.addEventListener?.('pageshow', wake);
     }
 
     function loaderDiagnostics(loader, index) {
@@ -1232,7 +1337,8 @@
         setTimeout(() => {
             if (!webpackRequires.length) {
                 stopModuleCallHook();
-                reportStatus('webpack-missed', '没有捕获到页游模块加载器；请确认脚本在页游刷新前已经启用。');
+                // The bounded manual check owns its waiting/terminal status.
+                if (!manualWait) reportStatus('webpack-missed', '没有捕获到页游模块加载器；请确认脚本在页游刷新前已经启用。');
             } else {
                 stopModuleCallHook();
             }
@@ -1355,9 +1461,8 @@
         }, Math.max(1000, target.getTime() - Date.now()));
     }
 
-    function updatePendingSchedule(response) {
+    function updatePendingSchedule(state) {
         try {
-            const state = JSON.parse(response.responseText || '{}');
             GM_setValue(PENDING_CARD_COUNT_KEY, Number.isFinite(state.pendingImplementationCount)
                 ? state.pendingImplementationCount : pendingImplementationCount(state));
             scheduleNightlyImplementationCheck();
@@ -1380,45 +1485,81 @@
         } catch (_) {}
     }
 
-    function postObservation(payload) {
-        // Serialize local observations so an earlier inventory snapshot cannot land
-        // after an official-title commit and restore its stale mirror names.
-        const send = () => {
-        const body = Object.assign({
-            scriptVersion: SCRIPT_VERSION,
-            pageUrl: location.href,
-            compactResponse: true,
-        }, payload);
-        body.metadata = (payload.metadata || []).map(row => {
-            const current = metadata.get(`${row.eventType}/${row.eventId}`);
-            return current?.metadataSource === 'official-game-api' ? current : row;
-        });
-        return new Promise(resolve => sendLocal(LOCAL_OBSERVATION_URL, body, {
-            onload: response => {
-                if (response.status >= 200 && response.status < 300) {
-                    // Do not treat an HTML fallback / malformed response as a commit acknowledgement.
+    function requestObservationReceipt(body) {
+        return new Promise((resolve, reject) => {
+            let settled = false, request;
+            const finish = (message, receipt) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(deadline);
+                if (message) reject(new Error(message)); else resolve(receipt);
+            };
+            const timedOut = '等待本地工坊回执超时，尚未确认是否写入。';
+            // Some userscript managers fail to dispatch a terminal event. Do not
+            // block later observations or accept a late callback as a second receipt.
+            const deadline = setTimeout(() => {
+                finish(timedOut);
+                try { request?.abort?.(); } catch (_) {}
+            }, LOCAL_OBSERVATION_TIMEOUT + 1000);
+            request = sendLocal(LOCAL_OBSERVATION_URL, body, {
+                timeout: LOCAL_OBSERVATION_TIMEOUT,
+                onload: response => {
+                    if (settled) return;
+                    if (!(response?.status >= 200 && response.status < 300)) {
+                        finish(`本地工坊未确认写入（HTTP ${response?.status || 0}）。`); return;
+                    }
                     let receipt;
-                    try { receipt = JSON.parse(response.responseText); } catch (_) { resolve(false); return; }
-                    if (!receipt || (!Number.isFinite(receipt.pendingImplementationCount)
-                        && !Array.isArray(receipt.items))) { resolve(false); return; }
-                    if (!payload.metadataOnly) updatePendingSchedule(response);
-                    // The observation may have enqueued a newly matched static card.
-                    if (!payload.metadataOnly) processPendingOfficialResourceRequests();
-                    reportStatus('baseline-sent', payload.metadataOnly
-                        ? `已同步 ${payload.metadata.length} 话的官方卡片资料；未返回的名称继续待补。`
-                        : `资源清单已送达本地工坊，共 ${payload.entries.length} 段剧情。`, {
-                        count: payload.entries.length,
-                        assetVersion: payload.assetVersion,
-                        force: true,
-                    });
-                    resolve(true);
-                } else {
-                    reportStatus('local-http-error', `本地工坊拒绝了资源清单：HTTP ${response.status}。`, { force: true });
-                    resolve(false);
-                }
-            },
-            onerror: () => { console.warn('[ShinyScenarioMonitor] 无法连接本地工坊。'); resolve(false); },
-        }));
+                    try { receipt = JSON.parse(response.responseText); } catch (_) {}
+                    const count = receipt?.pendingImplementationCount;
+                    const validCount = Number.isSafeInteger(count) && count >= 0;
+                    // An unrelated local GET/list endpoint may also return {items: []}.
+                    // The legacy full-state POST response additionally carries its newCount.
+                    const validFull = Array.isArray(receipt?.items)
+                        && Number.isSafeInteger(receipt.newCount) && receipt.newCount >= 0;
+                    if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)
+                        || 'error' in receipt || receipt.ok === false || receipt.success === false
+                        || (count !== undefined ? !validCount : !validFull)) {
+                        finish('本地工坊返回的不是有效的写入回执。'); return;
+                    }
+                    if (body.inventoryReceiptId && receipt.inventoryReceiptId !== undefined
+                        && receipt.inventoryReceiptId !== body.inventoryReceiptId) {
+                        finish('工坊回执不属于本次清单，尚未确认同步。'); return;
+                    }
+                    finish(null, receipt);
+                },
+                onerror: () => finish(`无法连接本地工坊 ${LOCAL_BASE}，请核对启动窗口中的端口。`),
+                onabort: () => finish('与本地工坊的请求已中止，尚未确认是否写入。'),
+                ontimeout: () => finish(timedOut),
+            });
+        });
+    }
+
+    function postObservation(payload, onFailure) {
+        // Serialize local observations; rebase title metadata at actual send time.
+        const send = async () => {
+            const body = { scriptVersion: SCRIPT_VERSION, pageUrl: location.href, compactResponse: true, ...payload };
+            body.metadata = (payload.metadata || []).map(row => {
+                const current = metadata.get(`${row.eventType}/${row.eventId}`);
+                return current?.metadataSource === 'official-game-api' ? current : row;
+            });
+            let receipt;
+            try { receipt = await requestObservationReceipt(body); }
+            catch (error) {
+                const message = error.message + (payload.metadataOnly ? ' 官方标题待重送。' : ' 清单已保留，保持页游打开即可重试。');
+                reportStatus('local-http-error', message, { force: true });
+                onFailure?.(message);
+                return false;
+            }
+            if (!payload.metadataOnly) {
+                updatePendingSchedule(receipt);
+                void processPendingOfficialResourceRequests();
+            }
+            reportStatus('baseline-sent', payload.metadataOnly
+                ? `已同步 ${payload.metadata.length} 话的官方卡片资料；未返回的名称继续待补。`
+                : `资源清单已送达本地工坊，共 ${payload.entries.length} 段剧情。`, {
+                count: payload.entries.length, assetVersion: payload.assetVersion, force: true,
+            });
+            return receipt;
         };
         const result = observationTail.then(send, send);
         observationTail = result.then(() => {}, () => {});
@@ -1447,21 +1588,53 @@
         return `${names[0] || '角色待确认'} · ${row.cardId} · ${row.kind.includes('movie') ? '动态卡图 MP4' : '静态卡图'}`;
     }
 
-    function notifyNewCardResources(resources) {
-        const rows = resources.flatMap(row => resourceJobs(row).map(job => ({
-            ...row, kind: job.kind, key: `${job.kind}/${row.cardId}`,
-        })));
-        const previous = GM_getValue(KNOWN_RESOURCES_KEY, null);
+    function rememberObservedKeys(storageKey, keys) {
+        const previous = GM_getValue(storageKey, null);
         const known = new Set(Array.isArray(previous) ? previous : []);
-        const added = Array.isArray(previous) ? rows.filter(row => !known.has(row.key)) : [];
-        GM_setValue(KNOWN_RESOURCES_KEY, rows.map(row => row.key));
-        if (!added.length) return; // First install/upgrade establishes a quiet baseline.
-        GM_notification({
-            title: `闪耀色彩发现 ${added.length} 项新卡图资源`,
-            text: added.slice(0, 4).map(cardResourceLabel).join('\n')
-                + '\n官方清单已出现；静态图自动尝试缓存，MP4 按需下载。文件是否可用仍需下载验证。',
-            timeout: 0, onclick: () => window.open(LOCAL_WORKSHOP_URL, '_blank'),
-        });
+        const before = known.size;
+        for (const key of keys) known.add(key);
+        if (!Array.isArray(previous) || known.size !== before) GM_setValue(storageKey, [...known]);
+    }
+
+    function createInventoryReceiptId() {
+        const bytes = new Uint8Array(16);
+        if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+        // Correlation only, never an authentication token.
+        else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function notifyNewCardResources(resources, receipt, receiptId) {
+        const listed = new Map();
+        for (const row of resources) {
+            if (!/^\d{10}$/.test(row.cardId)) continue;
+            for (const job of resourceJobs(row)) listed.set(`${job.kind}/${row.cardId}`, row.cardId);
+        }
+        rememberObservedKeys(KNOWN_RESOURCES_KEY, listed.keys());
+        // Only the local workshop can compare against the durable history, including
+        // the baseline shipped with the app. Never guess a delta from a browser snapshot.
+        if (!receiptId || receipt?.inventoryReceiptId !== receiptId || !Array.isArray(receipt.newCardResourceKeys)) return;
+        const notified = GM_getValue(RESOURCE_RECEIPTS_KEY, []);
+        if (Array.isArray(notified) && notified.includes(receiptId)) return;
+        const keys = [...new Set(receipt.newCardResourceKeys)].filter(key => listed.has(key));
+        if (!keys.length) return;
+        const groups = new Map();
+        for (const key of keys) {
+            const id = String(listed.get(key));
+            if (!groups.has(id)) groups.set(id, []);
+            groups.get(id).push(key.startsWith('produce-movie/') ? 'MP4' : '静态图');
+        }
+        const preview = [...groups].slice(0, 4).map(([id, kinds]) =>
+            `${CHARACTER_NAMES[id.slice(3, 6)]?.[0] || '角色待确认'} · ${id} · ${kinds.join('＋')}`);
+        try {
+            GM_notification({
+                title: `工坊首次记录：${groups.size} 张卡 · ${keys.length} 项官方卡图路径`,
+                text: preview.join('\n') + (groups.size > 4 ? `\n另有 ${groups.size - 4} 张卡。` : '')
+                    + '\n仅表示首次记录路径，不等于新卡实装或文件可下载。完整名单见剧情资源库。',
+                timeout: 0, onclick: () => window.open(LOCAL_WORKSHOP_URL, '_blank'),
+            });
+            GM_setValue(RESOURCE_RECEIPTS_KEY, [...(Array.isArray(notified) ? notified : []), receiptId].slice(-32));
+        } catch (_) { /* The workshop still has the full list if notifications are disabled. */ }
     }
 
     function notifyDownloadedResources(rows) {
@@ -1484,43 +1657,148 @@
         GM_setValue(NOTIFIED_DOWNLOADS_KEY, [...known]);
     }
 
-    async function checkForUpdates(forceDatasite = false) {
-        if (scanInFlight) return;
-        scanInFlight = true;
-        try { await scanInventory(Boolean(forceDatasite)); }
-        finally { scanInFlight = false; void processOfficialTitleQueue(); }
+    function checkForUpdates(forceDatasite = false) {
+        if (scanInFlight) {
+            if (forceDatasite) queuedForcedScan = true;
+            return scanInFlight;
+        }
+        // A retry for an explicit user check must not silently skip an unchanged version.
+        let force = Boolean(forceDatasite || manualWait);
+        scanInFlight = Promise.resolve().then(async () => {
+            try {
+                let result;
+                do {
+                    result = await scanInventory(force);
+                    force = queuedForcedScan;
+                    queuedForcedScan = false;
+                } while (force);
+                finishManualInventoryAttempt(result);
+                return result;
+            } catch (error) {
+                const result = { ok: false, message: `读取页游资源清单失败：${error?.message || error}` };
+                reportStatus('scan-error', result.message, { force: true });
+                finishManualInventoryAttempt(result);
+                return result;
+            } finally {
+                scanInFlight = null;
+                void processOfficialTitleQueue();
+            }
+        });
+        return scanInFlight;
+    }
+
+    function notifyCheckResult(ok, message) {
+        try {
+            GM_notification({ title: ok ? '剧情清单已同步' : '剧情清单尚未确认同步', text: message,
+                timeout: 10000, onclick: () => window.open(LOCAL_WORKSHOP_URL, '_blank') });
+        } catch (_) {}
+    }
+
+    function inventoryNotReady(stage, message) {
+        if (inventoryRetryTimer === null && retryCount < MAX_RETRIES) {
+            retryCount++;
+            inventoryRetryTimer = setTimeout(() => {
+                inventoryRetryTimer = null;
+                void checkForUpdates();
+            }, RETRY_INTERVAL);
+        }
+        if (inventoryRetryTimer !== null) {
+            const details = retryCount === 1 && webpackRequire && lastStatusStage !== 'inventory-waiting'
+                ? moduleRegistryDiagnostics() : {};
+            reportStatus('inventory-waiting', message + ' 正等待页游加载，稍后自动复查。', { ...details, retryCount });
+        } else {
+            reportStatus(stage, message + ' 短时重试已结束；仍会定期检查。');
+        }
+        return { ok: false, waiting: stage, message };
+    }
+
+    function finishManualInventoryAttempt(result) {
+        if (!manualWait || !result) return;
+        const wait = manualWait;
+        if (result.waiting && Date.now() < wait.deadline) {
+            if (!wait.announced) {
+                wait.announced = true;
+                // Keep only an expiring timestamp in this tab, never inventory or credentials.
+                try { window.sessionStorage.setItem(MANUAL_WAIT_KEY, String(wait.deadline)); } catch (_) {}
+                try { GM_notification({ title: '页游清单准备中',
+                    text: '请保持页游 HOME 打开；最多等待约 90 秒，获取清单后会自动提交并告知结果，无需重复点击。',
+                    timeout: 7000 }); } catch (_) {}
+            }
+            return;
+        }
+        if (result.waiting) {
+            const stage = result.waiting;
+            clearTimeout(inventoryRetryTimer);
+            inventoryRetryTimer = null;
+            retryCount = MAX_RETRIES; // fall back to periodic checks until a new manual request
+            result = { ok: false, message: result.message + ' 本次手动等待已结束；请确认已进入页游 HOME，可刷新页游后重新检查。后台仍会定期检查。' };
+            reportStatus(stage, result.message, { force: true });
+        }
+        manualWait = null;
+        manualCheck = null;
+        try { window.sessionStorage.removeItem(MANUAL_WAIT_KEY); } catch (_) {}
+        notifyCheckResult(result.ok, result.message);
+        wait.resolve(result);
+    }
+
+    async function deliverPendingInventory() {
+        const { payload, currentKeys, newEntries } = pendingInventory;
+        let message;
+        const receipt = await postObservation(payload, why => { message = why; });
+        if (!receipt) {
+            if (!manualCheck && !warnedInventoryDelivery) notifyCheckResult(false, message);
+            warnedInventoryDelivery = true;
+            return { ok: false, message };
+        }
+        pendingInventory = null;
+        lastObservationAt = Date.now();
+        rememberObservedKeys(KNOWN_KEY, currentKeys);
+        try { notifyNewEntries(newEntries); } catch (_) {}
+        notifyNewCardResources(payload.resources, receipt, payload.inventoryReceiptId);
+        message = `本地工坊已确认收到 ${currentKeys.length} 段剧情`
+            + (Number.isSafeInteger(receipt.newCount) ? `，本次新增 ${receipt.newCount} 段。` : '。');
+        if (!Array.isArray(receipt.newCardResourceKeys) || !receipt.inventoryReceiptId) {
+            message += ' 当前服务未提供卡图历史回执，不推测新增卡图；请在直出结束后更新并重开本地工坊。';
+        }
+        if (warnedInventoryDelivery && !manualCheck) notifyCheckResult(true, message);
+        warnedInventoryDelivery = false;
+        return { ok: true, message };
     }
 
     async function scanInventory(forceDatasite) {
+        // Keep one exact snapshot until localhost acknowledges it. A normal retry
+        // resends it without re-reading the game or losing transient discoveries.
+        if (pendingInventory) {
+            const result = await deliverPendingInventory();
+            if (!result.ok || !forceDatasite) return result;
+        }
         const manager = findAssetMap();
         if (!manager) {
-            retryCount++;
-            if (webpackRequire && retryCount === 1) {
-                reportStatus('asset-map-missing', '已捕获页游模块，但暂时没有找到资源清单模块。', moduleRegistryDiagnostics());
-            }
-            if (retryCount <= MAX_RETRIES) setTimeout(checkForUpdates, RETRY_INTERVAL);
-            return;
+            return inventoryNotReady('asset-map-missing', '页游资源清单尚未就绪，未向本地工坊提交。');
         }
-        retryCount = 0;
         try {
             await manager.fetchHashMap();
             const version = typeof manager.getLatestVersion === 'function' ? String(manager.getLatestVersion()) : '';
             // Native fetchHashMap checks the manifest and only fetches changed chunks.
             // Unchanged versions must not walk/serialize the complete URL inventory again.
-            if (version && inventoryVersion === version && !forceDatasite && !metadataDirty
+            if (version && inventoryVersion === version && !forceDatasite && !retryCount && !metadataDirty
                 && Date.now() - lastObservationAt < CHECK_INTERVAL) return;
             const assetUrls = manager.getUrls();
+            if (!Array.isArray(assetUrls) || assetUrls.some(url => typeof url !== 'string' || !url.trim())) {
+                metadataDirty = true;
+                const message = '页游资源清单格式异常（预期为路径字符串数组），未提交，也未覆盖上次基线。';
+                reportStatus('scan-error', message, { force: true });
+                return { ok: false, message };
+            }
             const entries = applyImplementationStatus(entriesFromUrls(assetUrls), assetUrls);
             if (!entries.length) {
                 unavailableAssetMaps.set(manager, Date.now() + 30000);
                 if (assetMap === manager) assetMap = null;
-                retryCount++;
-                reportStatus('empty-asset-map', '当前候选资源模块为空，继续查找实际剧情资源清单。', {
-                    retryCount, force: true,
-                });
-                if (retryCount <= MAX_RETRIES) setTimeout(checkForUpdates, RETRY_INTERVAL);
-                return;
+                return inventoryNotReady('empty-asset-map', '当前清单中没有可识别的剧情路径，未提交，也未覆盖上次基线。');
             }
+            clearTimeout(inventoryRetryTimer);
+            inventoryRetryTimer = null;
+            retryCount = 0;
             const currentKeys = entries.map(entry => entry.key);
             knownScenarioKeys = new Set(currentKeys);
             const oldKeys = GM_getValue(KNOWN_KEY, null);
@@ -1530,7 +1808,7 @@
             // rather than waiting out the previous version's failure cooldown.
             if (forceDatasite || (inventoryVersion !== null && inventoryVersion !== version)) {
                 for (const [key, retry] of resourceRetries) {
-                    if (!retry.serverAfter || retry.serverAfter <= Date.now()) resourceRetries.delete(key);
+                    if (!retry.waitingForLogin && (!retry.serverAfter || retry.serverAfter <= Date.now())) resourceRetries.delete(key);
                 }
             }
             inventoryVersion = version;
@@ -1560,25 +1838,21 @@
                 if (cached.events.some(row => newEntries.some(entry => entry.eventId === row.eventId))) stageOfficialTitles(cached);
             }
             metadataDirty = false;
-            lastObservationAt = Date.now();
-            const saved = await postObservation({
+            pendingInventory = { currentKeys, newEntries, payload: {
+                inventoryReceiptId: createInventoryReceiptId(),
                 observedAt: new Date().toISOString(),
-                assetVersion: typeof manager.getLatestVersion === 'function' ? manager.getLatestVersion() : '',
+                assetVersion: version,
                 entries,
                 metadata: Array.from(metadata.values()),
                 resources: inventoryResources,
-            });
-            if (saved) {
-                GM_setValue(KNOWN_KEY, currentKeys);
-                notifyNewEntries(newEntries);
-                notifyNewCardResources(inventoryResources);
-            } else {
-                // Do not consume discovery notifications when the workshop is offline.
-                metadataDirty = true;
-            }
+            } };
+            const result = await deliverPendingInventory();
             checkDatasiteUpdates(new Set(currentKeys), forceDatasite);
+            return result;
         } catch (error) {
-            reportStatus('scan-error', `读取页游资源清单失败：${error && error.message || error}`, { force: true });
+            const message = `读取页游资源清单失败：${error && error.message || error}`;
+            reportStatus('scan-error', message, { force: true });
+            return { ok: false, message };
         }
     }
 
@@ -1588,19 +1862,50 @@
         syncTimer = setTimeout(checkForUpdates, 1500);
     }
 
-    function forceImplementationCheck() {
+    function startManualInventoryCheck(deadline, announced) {
+        if (manualCheck) return manualCheck;
+        retryCount = 0;
+        manualCheck = new Promise(resolve => { manualWait = { resolve, deadline, announced }; });
         GM_setValue(DATASITE_CHECK_KEY, 0);
-        checkForUpdates(true);
+        void checkForUpdates(true);
+        return manualCheck;
+    }
+
+    function forceImplementationCheck() {
+        return startManualInventoryCheck(Date.now() + MANUAL_READY_WAIT, false);
+    }
+
+    function resumeManualInventoryWait() {
+        try {
+            const value = window.sessionStorage.getItem(MANUAL_WAIT_KEY);
+            if (!value) return;
+            const remaining = Number(value) - Date.now();
+            // A reload around the deadline still gets its final check; never revive an old request.
+            if (remaining > -RETRY_INTERVAL && remaining <= MANUAL_READY_WAIT) {
+                startManualInventoryCheck(Number(value), true);
+            } else {
+                window.sessionStorage.removeItem(MANUAL_WAIT_KEY);
+            }
+        } catch (_) {}
     }
 
     reportStatus('script-started', '监听脚本已经在页游中启动。', { force: true });
+    installResourceLoginWake();
     captureWebpackRequire();
+    resumeManualInventoryWait();
     scheduleNightlyImplementationCheck();
     scheduleReleaseCheck();
     setInterval(checkForUpdates, INVENTORY_INTERVAL);
     setInterval(() => processPendingOfficialResourceRequests(), RESOURCE_POLL_INTERVAL);
     GM_registerMenuCommand('立即检查剧情与页游实装状态', forceImplementationCheck);
     GM_registerMenuCommand('打开剧情整理工坊', () => window.open(LOCAL_WORKSHOP_URL, '_blank'));
+    GM_registerMenuCommand('设置本地工坊回传端口（当前 ' + port + '）', () => {
+        const input = window.prompt('请输入工坊启动窗口中的本机端口号（默认 8000）。保存后请刷新页游标签页。', String(port));
+        if (input === null) return;
+        const next = portNumber(input);
+        if (!next) { window.alert('端口必须是 1 至 65535 的整数；未更改设置。'); return; }
+        if (next !== port) void switchLocalPort(next);
+    });
     GM_registerMenuCommand('查看官方卡图抓取记录', () => window.open(LOCAL_ATTEMPTS_URL, '_blank'));
     GM_registerMenuCommand('核验灯织新 P 卡官方标题（手动）', openOfficialTitleProbe);
     initializeOfficialTitleProbe();
