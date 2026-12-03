@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shiny Colors 剧情更新监听器
 // @namespace    shiny-scenario-workshop
-// @version      0.9.12
+// @version      0.9.13
 // @updateURL    https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/ShinyScenarioUpdateMonitor.meta.js
 // @downloadURL  https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/ShinyScenarioUpdateMonitor.user.js
 // @description  轻量监听剧情清单与卡资源；HOME 页通过原生队列低频补全官方卡名与小标题，无需打开卡剧情。
@@ -95,14 +95,11 @@
     const MAX_RETRIES = 20;
     const MANUAL_READY_WAIT = 90 * 1000;
     const MANUAL_WAIT_KEY = stateKey('shiny-scenario-monitor-manual-inventory-wait-v1');
-    const SCRIPT_VERSION = '0.9.12';
+    const SCRIPT_VERSION = '0.9.13';
     const LOCAL_OBSERVATION_TIMEOUT = 120000;
     const OFFICIAL_TITLES_KEY = stateKey('shiny-scenario-monitor-official-titles-v1');
     const TITLE_CACHE_TTL = 6 * 60 * 60 * 1000;
     const TITLE_QUEUE_LIMIT = 80;
-    const TITLE_PROBE_KEY = stateKey('shiny-scenario-monitor-title-probe-v1');
-    const TITLE_PROBE_CARD = '1050020010';
-    const TITLE_PROBE_HASH = '#ssv-title-probe';
     const ASSET_MODULE_HINT = 5431;
     const SCENARIO_TYPES = new Set([
         'business_unit_communication',
@@ -158,8 +155,6 @@
     let resourceHashVersion = null;
     let resourceHashReadAt = -Infinity;
     let resourceHashInFlight = null;
-    let titleProbeInFlight = null;
-    let titleProbeView = null;
     let nativeTitleInFlight = null;
     let titlePumpInFlight = false;
     let titleCommitInFlight = false;
@@ -607,11 +602,6 @@
             events, collections, checkedAt: new Date().toISOString() };
     }
 
-    function extractOfficialTitleProbe(response) {
-        return { ...extractOfficialCardTitles(response, 'Produce', TITLE_PROBE_CARD),
-            note: '单次官方响应；未写入资源库。空字段不代表未发布。' };
-    }
-
     function onGameHome() {
         const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         return String(targetWindow.location?.pathname || '').replace(/\/$/, '') === '/home';
@@ -744,7 +734,7 @@
     }
 
     function beginNativeTitleRequest(cardType, cardId) {
-        if (nativeTitleInFlight || titleProbeInFlight || !onGameHome()) return null;
+        if (nativeTitleInFlight || !onGameHome()) return null;
         const client = findResourceHashClient();
         if (!client) return null;
         const produce = cardType === 'Produce';
@@ -766,7 +756,7 @@
         let timer;
         try {
             await flushOfficialTitles();
-            if (!onGameHome() || nativeTitleInFlight || titleProbeInFlight || !knownScenarioKeys.size) return;
+            if (!onGameHome() || nativeTitleInFlight || !knownScenarioKeys.size) return;
             const pair = [...titleJobs].find(([, job]) => Date.now() >= job.after);
             if (!pair) return;
             const [key, job] = pair;
@@ -805,86 +795,6 @@
             });
             await Promise.race([finished, new Promise(resolve => { timer = setTimeout(resolve, 20000); })]);
         } finally { clearTimeout(timer); titlePumpInFlight = false; }
-    }
-
-    function showTitleProbeResult(result) {
-        if (!titleProbeView) return;
-        titleProbeView.output.value = JSON.stringify(result, null, 2);
-        titleProbeView.query.disabled = Boolean(titleProbeInFlight);
-    }
-
-    async function probeOfficialCardTitles() {
-        if (titleProbeInFlight || nativeTitleInFlight) return { state: 'waiting', message: '上一请求尚未结束，不会叠加查询。' };
-        const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-        if (String(targetWindow.location?.pathname || '').replace(/\/$/, '') !== '/home') {
-            return { state: 'not-ready', message: '请登录并停在页游 home 首页，再点击查询。' };
-        }
-        const client = findResourceHashClient();
-        if (!client) return { state: 'not-ready', message: '尚未捕获页游原生请求队列；刷新首页后再试。' };
-        const pending = Promise.resolve().then(() => client.get('userIdols/statusMax', { idolId: TITLE_PROBE_CARD }))
-            .then(extractOfficialTitleProbe).catch(error => ({
-                state: 'failed', code: error?.resourceCode || 'title-native-request-failed',
-                message: error?.resourceCode === 'title-card-mismatch'
-                    ? '官方返回未包含目标卡片，未采纳任何名称。' : '官方单卡查询未成功；未保存原始响应或会话信息。',
-                cardId: TITLE_PROBE_CARD, checkedAt: new Date().toISOString(),
-            }));
-        titleProbeInFlight = pending;
-        pending.then(result => {
-            titleProbeInFlight = null;
-            try { GM_setValue(TITLE_PROBE_KEY, result); } catch (_) {}
-            showTitleProbeResult(result);
-        });
-        let timer;
-        try {
-            return await Promise.race([pending, new Promise(resolve => {
-                timer = setTimeout(() => resolve({ state: 'waiting',
-                    message: '等待官方响应超过 20 秒；原生请求仍受单路保护，不会自动重试。' }), 20000);
-            })]);
-        } finally { clearTimeout(timer); }
-    }
-
-    function openOfficialTitleProbe() {
-        if (typeof document === 'undefined' || !document.body) return;
-        if (titleProbeView?.panel.isConnected) return;
-        const panel = document.createElement('section');
-        panel.id = 'ssv-title-probe';
-        panel.setAttribute('aria-label', '官方标题单卡核验');
-        panel.style.cssText = 'position:fixed;z-index:2147483647;right:16px;top:16px;width:min(580px,90vw);max-height:90vh;overflow:auto;background:#18151f;color:#fff;padding:20px;border:2px solid #db83b5;border-radius:12px;font:16px/1.5 sans-serif;box-sizing:border-box';
-        const title = document.createElement('h2');
-        title.textContent = '灯织新 P 卡：官方标题单卡核验';
-        const description = document.createElement('p');
-        description.textContent = '停在 home 首页，点击后仅查询一次。无需打开卡剧情；不抽卡、不解锁、不修改资源库。';
-        const query = document.createElement('button');
-        query.textContent = '查询灯织新 P 卡（一次）';
-        query.style.cssText = 'padding:10px;margin:0 12px 12px 0;font:inherit';
-        query.disabled = Boolean(titleProbeInFlight);
-        const close = document.createElement('button');
-        close.textContent = '关闭核验面板';
-        close.style.cssText = 'padding:10px;font:inherit';
-        const output = document.createElement('textarea');
-        output.setAttribute('aria-label', '官方标题核验结果');
-        output.readOnly = true;
-        output.style.cssText = 'box-sizing:border-box;width:100%;height:52vh;background:#fff;color:#111;font:14px/1.5 monospace;padding:10px';
-        panel.append(title, description, query, close, output);
-        document.body.append(panel);
-        titleProbeView = { panel, query, output };
-        showTitleProbeResult(GM_getValue(TITLE_PROBE_KEY, { state: 'idle', cardId: TITLE_PROBE_CARD }));
-        query.addEventListener('click', async () => {
-            query.disabled = true;
-            output.value = '正在通过页游原生队列查询……';
-            showTitleProbeResult(await probeOfficialCardTitles());
-        });
-        close.addEventListener('click', () => { panel.remove(); titleProbeView = null; });
-    }
-
-    function initializeOfficialTitleProbe() {
-        if (typeof document === 'undefined') return;
-        const openIfRequested = () => {
-            if (window.location?.hash === TITLE_PROBE_HASH) openOfficialTitleProbe();
-        };
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', openIfRequested, { once: true });
-        else openIfRequested();
-        window.addEventListener('hashchange', openIfRequested);
     }
 
     async function ensureResourceHash(row) {
@@ -1822,12 +1732,6 @@
                     }
                 }
             }
-            // Upgrade the already verified diagnostic card, without importing the diagnostic's payload.
-            const probe = GM_getValue(TITLE_PROBE_KEY, null);
-            if (probe?.state === 'received' && probe.cardId === TITLE_PROBE_CARD
-                && inventoryResources.some(row => row.cardId === TITLE_PROBE_CARD)) {
-                enqueueOfficialTitle('Produce', TITLE_PROBE_CARD, forceDatasite);
-            }
             // Newly discovered stories can use a previously exact mapping. No ID arithmetic.
             for (const entry of newEntries) {
                 const row = metadata.get(entry.key);
@@ -1907,6 +1811,4 @@
         if (next !== port) void switchLocalPort(next);
     });
     GM_registerMenuCommand('查看官方卡图抓取记录', () => window.open(LOCAL_ATTEMPTS_URL, '_blank'));
-    GM_registerMenuCommand('核验灯织新 P 卡官方标题（手动）', openOfficialTitleProbe);
-    initializeOfficialTitleProbe();
 })();
