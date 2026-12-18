@@ -200,7 +200,7 @@ const editModeSource = fs.readFileSync(
     path.resolve(__dirname, '..', 'scripts', 'ScenarioEditMode.js'),
     'utf8',
 );
-assert.match(editModeSource, /导出编辑后 CSV/);
+assert.match(editModeSource, /导出 CSV/);
 assert.match(editModeSource, /updateLogTrackText/,
     'editing a translation should immediately update its log snapshot');
 assert.match(editModeSource, /field\.addEventListener\('keydown'/,

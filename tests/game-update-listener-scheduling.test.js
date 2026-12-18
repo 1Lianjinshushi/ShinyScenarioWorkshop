@@ -39,9 +39,9 @@ function harness(initialTime = Date.UTC(2026, 9, 10, 12), initialValues = []) {
         notifyNewCardResources, notifyDownloadedResources, extractCardResources, findAssetUrlTransformer,
         releaseWindow, scheduleReleaseCheck, directResourceJob, captureWebpackRequire, rememberAssetMap,
         ensureResourceHash, officialAssetUrl, rememberResourceHashClient, datasiteCardRows,
-        probeOfficialCardTitles, extractOfficialTitleProbe,
         extractOfficialCardTitles, enqueueOfficialTitle, processOfficialTitleQueue, flushOfficialTitles,
-        postObservation, rememberMetadata,
+        postObservation, rememberMetadata, installResourceLoginWake,
+        useMediaTransport(transport) { fetchOfficialResource=transport; },
         titleState() { return { jobs: [...titleJobs.values()], pending: [...titlePendingRows.values()],
             cache: [...titleCache.values()], metadata: [...metadata.values()] }; },
         setManager(manager) { assetMap=manager; }, addLoader(loader) { webpackRequires.push(loader); } }; return;\n`;
@@ -201,7 +201,6 @@ test('automatic title timeout keeps native lock; late success commits and does n
     [...h.timers.values()].find(timer => timer.ms === 20000).fn(); await task;
     h.advance(120000);
     await h.api.processOfficialTitleQueue();
-    assert.equal((await h.api.probeOfficialCardTitles()).state, 'waiting');
     assert.equal(reads, 1);
     complete(hioriNative()); await flush(); await flush();
     assert.equal(titlePosts(h).length, 1);
@@ -243,54 +242,17 @@ test('image-ready notification never claims that pending titles are complete', (
     assert.match(h.notifications[0].text, /这条通知只确认卡图/);
 });
 
-test('manual official title probe uses native queue once and only keeps public title fields', async () => {
-    const h = harness();
-    let calls = 0;
-    h.api.rememberResourceHashClient({ _addQueue() {}, async get(endpoint, args) {
-        calls++;
-        assert.equal(endpoint, 'userIdols/statusMax');
-        assert.equal(args.idolId, '1050020010');
-        return { session: 'secret', body: { userId: 'private', idol: {
-            id: '1050020010', name: 'fixture-card', hash: 'secret',
-            character: { name: 'fixture-character' },
-            produceIdolEvents: [{ id: 200202301, name: 'fixture-title', secret: 'private' }],
-            produceAfterEvents: [{ id: 200202311, title: 'fixture-after' }],
-        } } };
-    } });
-    assert.equal(calls, 0);
-    const result = await h.api.probeOfficialCardTitles();
-    assert.equal(result.state, 'received');
-    assert.equal(result.events[0].title, 'fixture-title');
-    assert.equal(result.events[1].eventId, '200202311');
-    assert.equal(calls, 1);
-    assert(!JSON.stringify(result).includes('"secret":'));
-    assert(!JSON.stringify(result).includes('private'));
-    assert.equal(h.payloads.length, 0, 'diagnostic cannot write production metadata');
-});
-
-test('official title probe refuses wrong cards and login page; timeout stays single-flight', async () => {
-    const h = harness();
-    assert.throws(() => h.api.extractOfficialTitleProbe({ body: { idol: { id: '1040020010' } } }),
-        /目标卡片/);
-    let resolveNative, calls = 0;
-    h.api.rememberResourceHashClient({ _addQueue() {}, get() {
-        calls++; return new Promise(resolve => { resolveNative = resolve; });
-    } });
-    h.run("location.pathname='/'");
-    assert.equal((await h.api.probeOfficialCardTitles()).state, 'not-ready');
-    assert.equal(calls, 0);
-    h.run("location.pathname='/home'");
-    const first = h.api.probeOfficialCardTitles(); await flush();
-    assert.equal((await h.api.probeOfficialCardTitles()).state, 'waiting');
-    [...h.timers.values()].find(timer => timer.ms === 20000).fn();
-    assert.equal((await first).state, 'waiting');
-    assert.equal((await h.api.probeOfficialCardTitles()).state, 'waiting');
-    assert.equal(calls, 1);
-    resolveNative({ body: {} }); await flush();
-    const second = h.api.probeOfficialCardTitles(); await flush();
-    assert.equal(calls, 2, 'only an explicit retry after settlement may issue another GET');
-    resolveNative({ body: {} });
-    assert.equal((await second).state, 'failed');
+test('a retired single-card bookmark and old saved result cannot enqueue a card', async () => {
+    const h = harness(undefined, [['shiny-scenario-monitor-title-probe-v1', { state: 'received', cardId: hioriCard }]]);
+    const art = 'images/content/idols/card/' + hioriCard + '.jpg';
+    h.urls.push(art);
+    assert.ok(h.api.extractCardResources([art]).some(r => r.cardId === hioriCard));
+    h.run("location.hash='#ssv-title-probe'");
+    await h.api.checkForUpdates();
+    assert.ok(!h.api.titleState().jobs.some(j => j.cardId === hioriCard));
+    assert.doesNotMatch(original, /ssv-title-probe|核验灯织|1050020010/);
+    assert.match(original, /GM_registerMenuCommand\('立即检查剧情与页游实装状态'/);
+    assert.match(original, /GM_registerMenuCommand\('查看官方卡图抓取记录'/);
 });
 
 test('support UR titles use eventName and retain the exact story-to-card identity', async () => {
@@ -356,17 +318,72 @@ test('hung media request is aborted and releases queue; HTML is rejected before 
 
 test('new still/movie discovery and actual-download notifications are distinct and deduplicated', async () => {
     const h = harness(); await h.api.checkForUpdates(); await flush();
+    let delta = ['produce-still/1040060140', 'produce-movie/1040060140'];
+    h.xhr = options => {
+        if (!options.url.endsWith('/api/game-update-observation')) return;
+        const id = JSON.parse(options.data).inventoryReceiptId;
+        options.onload({ status: 200, responseText: JSON.stringify({ pendingImplementationCount: 0,
+            inventoryReceiptId: id, newCardResourceKeys: delta }) });
+        delta = [];
+        return true;
+    };
     h.urls.push('images/content/idols/card/1040060140.jpg', 'movies/idols/card/1040060140.mp4'); h.version = '449';
     await h.api.checkForUpdates(); await flush();
     assert.equal(h.notifications.length, 1);
-    assert.match(h.notifications[0].title, /2 项新卡图/);
-    assert.match(h.notifications[0].text, /静态卡图/); assert.match(h.notifications[0].text, /MP4/);
+    assert.match(h.notifications[0].title, /首次记录：1 张卡 · 2 项官方卡图路径/);
+    assert.match(h.notifications[0].text, /静态图＋MP4/);
     await h.api.checkForUpdates(true); await flush();
     assert.equal(h.notifications.length, 1);
     const rows = [{ cardId: '2040910100', kind: 'support-still', key: 'support-still/2040910100' }];
     h.api.notifyDownloadedResources(rows); h.api.notifyDownloadedResources(rows);
     assert.equal(h.notifications.length, 2);
     assert.match(h.notifications[1].text, /叶月/);
+});
+
+test('old Meguru and Tenka keys reappearing after a partial scan are not new, while Haruki is', () => {
+    const h = harness(), saved = 'shiny-scenario-monitor-card-resources-v1';
+    const ids = ['1040030150', '1040150140'];
+    const rows = h.api.extractCardResources(ids.flatMap(id => [
+        `images/content/idols/card/${id}.jpg`, `movies/idols/card/${id}.mp4`]));
+    const current = h.api.extractCardResources(['images/content/support_idols/card/2040280100.jpg']);
+    const first = '1'.repeat(32), next = '2'.repeat(32);
+    const notice = (r, id, keys) => h.api.notifyNewCardResources(r, { inventoryReceiptId: id, newCardResourceKeys: keys }, id);
+    notice(rows, first, []); // installed/shared baseline
+    notice([], first, []);
+    assert.equal(h.values.get(saved).length, 4);
+    h.api.notifyNewCardResources([...rows, ...current], {}, first); // older server: never guess
+    assert.equal(h.notifications.length, 0);
+    const keys = ['support-still/2040280100', 'support-still/2040280100', 'produce-movie/1999999999'];
+    notice([...rows, ...current], next, keys);
+    notice([...rows, ...current], next, keys); // duplicate ACK
+    assert.equal(h.notifications.length, 1);
+    assert.match(h.notifications[0].title, /1 张卡 · 1 项/);
+    assert.match(h.notifications[0].text, /阳希.*2040280100/);
+    assert.doesNotMatch(h.notifications[0].text, /1040030150|1040150140|1999999999/);
+    assert.equal(h.values.get(saved).length, 5);
+});
+
+test('lost or mismatched reply reuses the exact inventory receipt until accepted', async () => {
+    const h = harness(), correlation = [];
+    h.urls.push('images/content/support_idols/card/2040280100.jpg');
+    h.xhr = options => {
+        if (!options.url.endsWith('/api/game-update-observation')) return;
+        const id = JSON.parse(options.data).inventoryReceiptId;
+        correlation.push(id);
+        if (correlation.length === 1) { options.ontimeout(); return true; }
+        options.onload({ status: 200, responseText: JSON.stringify({
+            pendingImplementationCount: 0, newCardResourceKeys: ['support-still/2040280100'],
+            inventoryReceiptId: correlation.length === 2 ? 'wrong' : id }) });
+        return true;
+    };
+    assert.equal((await h.api.checkForUpdates()).ok, false);
+    assert.equal((await h.api.checkForUpdates()).ok, false);
+    assert.equal(h.notifications.some(n => /首次记录/.test(n.title)), false);
+    assert.equal((await h.api.checkForUpdates()).ok, true);
+    assert.equal(h.walks, 1);
+    assert.match(correlation[0], /^[a-f0-9]{32}$/);
+    assert.equal(new Set(correlation).size, 1);
+    assert.equal(h.notifications.filter(n => /首次记录/.test(n.title)).length, 1);
 });
 
 test('late-loaded resource resolver can be found after an initially empty registry', () => {
@@ -393,6 +410,119 @@ const rinze = { kind: 'support-still', cardId: '2040120200', requestedAt: '2026-
 const successfulImage = () => ({ ok: true, status: 200, headers: { get: () => 'image/jpeg' },
     arrayBuffer: async () => new Uint8Array(1024).buffer });
 const attempts = h => h.payloads.filter(row => row.url.endsWith('/api/official-card-resource-attempts')).map(row => row.data);
+
+function loginFixture() {
+    const h = harness(), events = new Map(), transfers = [];
+    const route = pathname => h.run('location.pathname=' + JSON.stringify(pathname));
+    const listen = (type, fn) => events.set(type, fn);
+    h.run('window').addEventListener = listen;
+    h.run('window').navigation = { addEventListener: listen };
+    h.api.installResourceLoginWake();
+    const gated = async (_manager, row) => {
+        if (h.run("location.pathname!='/home'")) {
+            throw Object.assign(Error('fixture: waiting for login'), { resourceCode: 'hash-not-ready' });
+        }
+        h.beforeMedia?.(row);
+        transfers.push(row.cardId);
+        h.pending = h.pending.filter(item => item.cardId !== row.cardId);
+        return { saved: 'assets/test.jpg', httpStatus: 200, bytes: 1000 };
+    };
+    h.api.useMediaTransport(gated);
+    const support = id => ({ kind: 'support-still', cardId: id, requestedAt: '2026-11-23T00:00:00Z' });
+    return { h, events, transfers, route, support, gated };
+}
+
+test('an already verified still is reported while another file in the same poll is unfinished', async () => {
+    const { h, support } = loginFixture();
+    h.pending = ['2040280100', '2040160190'].map(support);
+    let release;
+    h.api.useMediaTransport((_m, row) => row.cardId === '2040280100'
+        ? Promise.resolve({ saved: 'assets/test.jpg' })
+        : new Promise(resolve => { release = () => resolve({ saved: 'assets/test2.jpg' }); }));
+    const work = h.api.processPendingOfficialResourceRequests();
+    await flush();
+    assert.equal(typeof release, 'function');
+    assert(h.notifications.some(n => /已可用/.test(n.title) && /2040280100/.test(n.text)));
+    release();
+    await work;
+});
+
+test('entry/login waits once; HOME wakes Haruki immediately, deduplicates navigation, and respects batch limits', async () => {
+    const { h, route, transfers, events, support } = loginFixture();
+    const ids = ['2040280100','2040160190','2040120200'];
+    h.pending = ids.map(support);
+    route('/');
+    await h.api.processPendingOfficialResourceRequests();
+    h.advance(3000); route('/login_callback'); events.get('currententrychange')();
+    await h.api.processPendingOfficialResourceRequests();
+    assert.equal(attempts(h).length, 1);
+    assert.equal(attempts(h)[0].errorCode, 'hash-not-ready');
+    assert.equal(attempts(h)[0].nextRetryAt, '', 'login is not an HTTP failure with a cooldown');
+    const polls = () => h.calls.filter(url => url.endsWith('/api/official-card-resource-requests')).length;
+    assert.equal(polls(), 1);
+    route('/home'); events.get('currententrychange')(); events.get('pageshow')(); events.get('popstate')();
+    await new Promise(setImmediate);
+    assert.deepEqual(transfers, ids.slice(0, 2));
+    assert.equal(polls(), 2);
+    assert.equal(h.walks, 0, 'navigation should not rescan the inventory');
+    h.advance(10000); await h.api.processPendingOfficialResourceRequests();
+    assert.deepEqual(transfers, ids);
+});
+
+test('HOME wake cannot bypass a concurrent item’s real HTTP Retry-After', async () => {
+    const { h, route, transfers, events, support } = loginFixture();
+    const limited = '2040160190', haruki = '2040280100';
+    h.pending = [support(limited)];
+    h.beforeMedia = row => {
+        if (row.cardId === limited) throw Object.assign(Error('fixture: retry later'),
+            { resourceCode: 'http-error', phase: 'download', httpStatus: 429, retryAfterMs: 120000 });
+    };
+    await h.api.processPendingOfficialResourceRequests();
+    h.pending.push(support(haruki));
+    route('/login'); h.advance(1000); await h.api.processPendingOfficialResourceRequests();
+    assert.equal(attempts(h).at(-1).errorCode, 'hash-not-ready');
+    h.beforeMedia = null; route('/home'); events.get('currententrychange')();
+    await new Promise(setImmediate);
+    assert.deepEqual(transfers, [haruki]);
+    h.advance(118999); await h.api.processPendingOfficialResourceRequests();
+    assert.deepEqual(transfers, [haruki]);
+    h.advance(1); await h.api.processPendingOfficialResourceRequests();
+    assert.deepEqual(transfers, [haruki, limited]);
+});
+
+test('login gate resolves across navigation/failed-attempt race and without Navigation API notifications', async () => {
+    for (const race of [false, true]) {
+        const { h, route, transfers, events, support, gated } = loginFixture();
+        const haruki = '2040280100'; h.pending = [support(haruki)]; route('/');
+        let rejectLogin;
+        h.api.useMediaTransport(() => new Promise((_resolve, reject) => { rejectLogin = reject; }));
+        const pump = h.api.processPendingOfficialResourceRequests();
+        await flush();
+        if (race) { route('/home'); events.get('currententrychange')(); }
+        h.api.useMediaTransport(gated);
+        rejectLogin(Object.assign(Error('login fixture'), { resourceCode:'hash-not-ready' }));
+        await pump; await new Promise(setImmediate);
+        if (!race) { route('/home'); await h.api.processPendingOfficialResourceRequests(); }
+        assert.deepEqual(transfers, [haruki]);
+        assert.equal(attempts(h).filter(row => row.result === 'ready').length, 1);
+    }
+});
+
+test('waiting for login neither increments nor erases prior network failures', async () => {
+    const { h, route, events, support } = loginFixture();
+    h.pending = [support('2040280100')];
+    h.beforeMedia = () => { throw Object.assign(Error('fixture: not released'),
+        { resourceCode:'http-error', phase:'download', httpStatus:404 }); };
+    await h.api.processPendingOfficialResourceRequests();
+    const first = attempts(h).at(-1);
+    assert.equal(Date.parse(first.nextRetryAt) - Date.parse(first.attemptedAt), 60000);
+    route('/'); h.advance(60000); await h.api.processPendingOfficialResourceRequests();
+    assert.equal(attempts(h).at(-1).errorCode, 'hash-not-ready');
+    h.advance(1000); route('/home'); events.get('currententrychange')(); await new Promise(setImmediate);
+    const second = attempts(h).at(-1);
+    assert.equal(second.httpStatus, 404);
+    assert.equal(Date.parse(second.nextRetryAt) - Date.parse(second.attemptedAt), 120000);
+});
 
 test('Beijing release window and exact wakeup are independent of host timezone', () => {
     const start = Date.UTC(2026, 9, 18, 15);

@@ -104,6 +104,6 @@ test('translated speaker names still resolve portraits through the Japanese sour
 
 test('portable build consumes and verifies the runtime manifest', () => {
     const source = fs.readFileSync(path.join(root, 'build-portable.ps1'), 'utf8');
-    assert.match(source, /Get-Content -LiteralPath \$runtimeManifestPath -Raw \| ConvertFrom-Json/);
+    assert.match(source, /Get-Content -LiteralPath \$runtimeManifestPath -Raw -Encoding UTF8 \| ConvertFrom-Json/);
     assert.match(source, /Portable runtime file was not packaged correctly/);
 });

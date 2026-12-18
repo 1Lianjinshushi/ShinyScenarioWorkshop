@@ -14,18 +14,31 @@ test('portable metadata adapter and clean cache flags ship with the server', () 
     assert.match(read('serve-viewer.ps1'), /scripts\/PortableMetadata.ps1/);
     assert.match(read('serve-viewer.ps1'), /\/api\/official-card-resource-requests/);
     assert.match(read('serve-viewer.ps1'), /Update-PortableLibraryLabels/);
-    for (const name of ['staticCardSyncStatus', 'dynamicCardSyncStatus', 'staticCardSaved', 'dynamicCardSaved']) {
+    for (const name of ['staticCardSyncStatus', 'dynamicCardSyncStatus', 'staticCardSaved', 'dynamicCardSaved', 'staticCardSource', 'dynamicCardSource']) {
         assert.ok(builder.includes(name));
     }
     assert.match(builder, /@\('PACKAGE-CONTENTS.txt'\)/);
 });
 
-test('r19 portable builder cannot silently replace r12 or an existing package', () => {
-    assert.match(builder, /\$Version = '20261020-r19'/);
+test('r24 portable builder cannot silently replace r12 or an existing package', () => {
+    assert.match(builder, /\$Version = '20261218-r24'/);
     assert.match(builder, /\$Version -eq '20260907-r12'/);
     assert.match(builder, /Package target already exists/);
     assert.doesNotMatch(builder, /Remove-Item -LiteralPath \$PackageRoot/);
     assert.doesNotMatch(builder, /Remove-Item -LiteralPath \$ZipPath/);
+});
+
+test('feedback capture and UI are opt-in share-only package entry points', () => {
+    for (const name of ['WorkshopFeedbackConfig.js','WorkshopFeedbackCapture.js','WorkshopFeedbackApp.js'])
+        assert.ok(builder.includes(name), name);
+    for (const name of ['app.html','index.html','index.local-only.html','offline-progress.html'])
+        assert.doesNotMatch(read(name), /<script\b[^>]*\bsrc="[^"]*WorkshopFeedback/i, name);
+    const app = read('app.html');
+    const marker = '<!-- SHARE_FEEDBACK_UI -->';
+    assert.equal(app.split(marker).length, 2);
+    assert.ok(app.indexOf(marker) < app.indexOf('src="./scripts/WorkspaceNavigation.js"'));
+    assert.match(builder, /Object\.freeze\(\{version:/);
+    assert.doesNotMatch(read('index.html'), /SSV_SHARE_FEEDBACK\s*=/);
 });
 
 test('public package excludes personal traces and offers online and bundled script installation', () => {
@@ -37,8 +50,15 @@ test('public package excludes personal traces and offers online and bundled scri
 });
 
 test('complete portable build includes the game listener and its UI entry', () => {
-    assert.match(builder, /Copy-RequiredDirectory 'scripts'/);
-    assert.doesNotMatch(builder, /Copy-RequiredDirectory 'scripts' @\('ShinyScenarioUpdateMonitor\.user\.js'\)/);
+    const section = builder.match(/\$portableScripts = @\(([\s\S]*?)\n\)/);
+    assert.ok(section);
+    const scripts = new Set([...section[1].matchAll(/'([^']+)'/g)].map(m => m[1]));
+    for (const page of ['app.html','offline-progress.html','index.html','index.local-only.html']) {
+        for (const ref of read(page).matchAll(/(?:src|href)="(?:\.\/)?scripts\/([^"?#]+)"/g)) assert.ok(scripts.has(ref[1]), page + ': ' + ref[1]);
+    }
+    for (const file of ['ShinyScenarioUpdateMonitor.user.js','ShinyScenarioUpdateMonitor.meta.js','PortableMetadata.ps1','OfflineExportResources.js']) assert.ok(scripts.has(file), file);
+    for (const file of scripts) assert.ok(fs.existsSync(path.join(root, 'scripts', file)), file);
+    assert.doesNotMatch(builder, /Copy-RequiredDirectory 'scripts'/);
     assert.match(builder, /missing the game-update userscript/);
     assert.match(builder, /missing the userscript installation entry/);
     assert.doesNotMatch(builder, /SSV_PORTABLE_LIBRARY_SNAPSHOT = true/);
@@ -55,9 +75,9 @@ test('offline experiment inclusion is a fixed production dependency list', () =>
     const files = [...match[1].matchAll(/'([^']+)'/g)].map(item => item[1]);
     assert.deepEqual(files.sort(), [
         'audio-master.js', 'audio-merge.cjs', 'bridge.cjs', 'cleanup.cjs',
-        'clock.js', 'flow.js', 'governor.cjs', 'lease.cjs', 'memory-sampler.cjs', 'language.cjs', 'movies.js', 'decoded-cache.cjs', 'frame-pipeline.js', 'verify.cjs',
-        'naming.cjs', 'page.js', 'preflight.cjs', 'profile.cjs', 'queue.cjs',
-        'run.cjs', 'service.cjs',
+        'clock.js', 'flow.js', 'governor.cjs', 'lease.cjs', 'memory-sampler.cjs', 'manual-pause.cjs', 'language.cjs', 'movies.js', 'decoded-cache.cjs', 'frame-pipeline.js', 'verify.cjs',
+        'naming.cjs', 'page.js', 'text-filter.js', 'preflight.cjs', 'profile.cjs', 'queue.cjs', 'task-resources.cjs', 'asset-transfer.cjs',
+        'run.cjs', 'service.cjs', 'service-diagnostics.cjs', 'queue-storage.cjs',
     ].sort());
     for (const file of files) assert.ok(fs.statSync(path.join(root, 'experiments/offline-export', file)).isFile());
     assert.doesNotMatch(builder, /Copy-RequiredDirectory 'experiments\/offline-export'/);

@@ -97,7 +97,7 @@ async function waitUntil(predicate) {
     }
 }
 
-test('batch import fetches translated snapshots, checks returned jobs, and never starts rendering', async () => {
+for (const count of [2, 28, 112]) test(`${count} CSV imports never queue automatically; explicit add preserves every snapshot`, async () => {
     const elements = new Map();
     const element = id => {
         if (!elements.has(id)) elements.set(id, new FakeElement());
@@ -118,10 +118,10 @@ test('batch import fetches translated snapshots, checks returned jobs, and never
             const payload = options.body ? JSON.parse(options.body) : null;
             apiCalls.push({ route, method: options.method, payload });
             if (route !== 'jobs') throw new Error(`Unexpected route: ${route}`);
-            if (payload) jobs = payload.items.map((item, index) => ({
-                id: `job-${index + 1}`, eventId: item.eventId, language: item.language,
+            if (payload) jobs.push(...payload.items.map((item, index) => ({
+                id: `job-${jobs.length + index + 1}`, eventId: item.eventId, language: item.language,
                 displayTitle: item.eventId, state: 'pending', stage: 'pending', progress: {},
-            }));
+            })));
             return {
                 ok: true, headers: { get: () => 'application/json' },
                 json: async () => ({ ...data(), ids: jobs.map(job => job.id) }),
@@ -146,21 +146,29 @@ test('batch import fetches translated snapshots, checks returned jobs, and never
     });
     vm.runInContext(fs.readFileSync(path.join(root, 'scripts/AppOfflineExport.js'), 'utf8'), context);
     assert.equal(typeof listeners.get('ssv-translation-batch-imported'), 'function');
-    listeners.get('ssv-translation-batch-imported')({ detail: { items: [
+    const items = [
         { eventType: 'produce_events', eventId: '200902204', fileName: '果穗P4.csv', text: translation('200902204') },
         { eventType: 'produce_events', eventId: '200902211', fileName: '果穗P5.csv', text: translation('200902211') },
-    ] } });
+        ...Array.from({ length: count - 2 }, (_, n) => { const id = String(200902212 + n);
+            return { eventType: 'produce_events', eventId: id, fileName: id + '.csv', text: translation(id) }; }),
+    ];
+    listeners.get('ssv-translation-batch-imported')({ detail: { items } });
+    await waitUntil(() => element('offline-export-add-batch').disabled === false);
+    assert.equal(apiCalls.filter(call => call.method === 'POST').length, 0);
+    assert.equal(jsonCalls.length, 0);
+    assert.match(element('offline-export-related-summary').textContent, /尚未加入直出/);
+    await element('offline-export-add-batch').onclick();
     await waitUntil(() => apiCalls.some(call => call.route === 'jobs' && call.method === 'POST')
-        && element('offline-export-start').textContent.includes('2')
+        && element('offline-export-start').textContent.includes(String(count))
         && element('offline-export-start').disabled === false);
-    const post = apiCalls.find(call => call.route === 'jobs' && call.method === 'POST');
-    assert.equal(post.payload.items.length, 2);
-    assert.ok(post.payload.items.every(item => item.language === 'zh-cn'));
-    assert.deepEqual(post.payload.items.map(item => JSON.parse(item.content)[1].select),
-        ['就是这个劲头！', '就是这个劲头！']);
+    const posted = apiCalls.filter(call => call.route === 'jobs' && call.method === 'POST').flatMap(call => call.payload.items);
+    assert.equal(posted.length, count);
+    assert.ok(posted.every(item => item.language === 'zh-cn'));
+    assert.deepEqual(posted.map(item => JSON.parse(item.content)[1].select), Array(count).fill('就是这个劲头！'));
+    assert.deepEqual(posted.map(item => item.eventId), items.map(item => item.eventId));
     assert.ok(jsonCalls.includes('https://primary/json/produce_events/200902204.json'));
     assert.ok(jsonCalls.includes('https://fallback/json/produce_events/200902204.json'));
-    assert.equal(element('offline-export-jobs').children.length, 2);
+    assert.equal(element('offline-export-jobs').children.length, count);
     assert.ok(element('offline-export-jobs').children.every(row => row.children[0].checked));
     assert.equal(element('offline-export-start').disabled, false);
     assert.ok(apiCalls.every(call => call.route !== 'start'), 'enqueue must not start encoding');

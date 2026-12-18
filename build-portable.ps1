@@ -1,10 +1,10 @@
-param(
-    [string]$Version = '20261020-r19',
+﻿param(
+    [string]$Version = '20261218-r24',
     [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'release'),
-    [string]$NodeExecutable = 'C:\Users\Lenovo\AppData\Local\Programs\nodejs-v24.20.0\node.exe',
-    [string]$NodeLicense = 'C:\Users\Lenovo\AppData\Local\Programs\nodejs-v24.20.0\LICENSE',
-    [string]$PlaywrightModules = 'C:\Users\Lenovo\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules',
-    [string]$FFmpegDirectory = 'D:\ffmpeg',
+    [string]$NodeExecutable = (Join-Path $PSScriptRoot 'tools\node.exe'),
+    [string]$NodeLicense = (Join-Path $PSScriptRoot 'tools\licenses\node-LICENSE.txt'),
+    [string]$PlaywrightModules = (Join-Path $PSScriptRoot 'tools\node_modules'),
+    [string]$FFmpegDirectory = (Join-Path $PSScriptRoot 'tools\ffmpeg'),
     [string]$PythonEmbedArchive = (Join-Path $PSScriptRoot 'tools\python-3.13.16-embed-amd64.zip'),
     [switch]$BundleOfflineRuntime
 )
@@ -87,18 +87,6 @@ function Copy-RequiredFile([string]$RelativePath, [string]$DestinationRelativePa
     Copy-Item -LiteralPath $source -Destination $destination -Force
 }
 
-function Copy-RequiredDirectory([string]$RelativePath, [string[]]$ExcludedNames = @()) {
-    $source = Join-Path $SourceRoot $RelativePath
-    if (-not [IO.Directory]::Exists($source)) { throw "Missing package directory: $RelativePath" }
-    $destination = Join-Path $PackageRoot $RelativePath
-    [IO.Directory]::CreateDirectory($destination) | Out-Null
-    Get-ChildItem -LiteralPath $source -Force | Where-Object {
-        $ExcludedNames -notcontains $_.Name
-    } | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -Force
-    }
-}
-
 function Copy-ExternalFile([string]$SourcePath, [string]$DestinationRelativePath) {
     $destination = Join-Path $PackageRoot $DestinationRelativePath
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
@@ -128,7 +116,7 @@ $files = @(
     'DISTRIBUTION-NOTICE.md',
     'index.html', 'index.local-only.html',
     'LICENSE',
-    'main.css', 'main.js',
+    'main.css', 'main.js', 'ui-button-font.css',
     'portable-runtime-assets.json',
     'README.md', 'README.upstream.md',
     'SHARING-GUIDE-ZH.md',
@@ -152,19 +140,65 @@ Official archive SHA-256: $PythonEmbedSha256
 License and third-party terms: LICENSE.txt in this directory.
 Only python313._pth was changed: add the package root; keep site imports disabled.
 "@
-foreach ($directory in @('lib', 'speaker', 'metadata')) { Copy-RequiredDirectory $directory }
+foreach ($file in @('lib/fontfaceobserver.js', 'lib/gsap.min.js', 'lib/pixi-sound.js',
+    'lib/pixi-spine.umd.js', 'lib/pixi.js', 'lib/PixiPlugin.min.js', 'speaker/speaker.csv',
+    'metadata/card-identities.json', 'metadata/card-release-schedule.json',
+    'metadata/scenario-library-groups.json', 'metadata/scenario-titles.json')) { Copy-RequiredFile $file }
 # Only the sanitized public baseline is distributable, never local request traces.
 Copy-RequiredFile 'monitor\game-update-state.json'
-Copy-RequiredDirectory 'scripts'
+# Ship only reviewed production files. A local cache, log or authoring utility added
+# beside a UI script must not silently become part of an externally shared ZIP.
+$portableScripts = @(
+    'AdvPlayer.js', 'AdvResourceConverter.js', 'AppOfflineExport.js', 'AppRelatedScenario.js', 'BgLayer.js',
+    'CharacterFadeOrderFix.js', 'CharacterStage.js', 'Constants.js', 'CsvTranslation.js',
+    'DebugController.js', 'EditModeResourceFallback.js', 'EffectLayer.js', 'EndRelatedScenario.js',
+    'EventTitlePopup.js', 'FgLayer.js', 'GameCardResources.js', 'GameUpdateMonitorApp.js',
+    'GameUpdateMonitorCore.js', 'MainController.js', 'MiddleFgLayer.js', 'MovieLayer.js',
+    'OfflineBatchCsvQueue.js', 'OfflineExportResources.js', 'OfflinePreflightProgress.js', 'OfflineProgress.js',
+    'PixiPointerCompat.js', 'PixiSignalCompat.js', 'PortableMetadata.ps1', 'RelatedScenarioSearch.js',
+    'RenderQuality.js', 'RuntimeDiagnostics.js', 'ScenarioEditMode.js', 'ScenarioFetchFix.js',
+    'ScenarioLogLayer.js', 'ScenarioMetaIndex.js', 'ScenarioObsExport.js', 'ScenarioPlayer.js',
+    'ScenarioStoryMetadata.js', 'ScenarioVideoExport.js', 'Schedule.js', 'SelectList.js',
+    'SelectListHitFix.js', 'ShinyScenarioUpdateMonitor.meta.js', 'ShinyScenarioUpdateMonitor.user.js',
+    'SoundController.js', 'StillLayer.js', 'SupportStillFallback.js', 'TapEffectLayer.js',
+    'TextPlayer.js', 'TrackManager.js', 'WorkspaceNavigation.js',
+    'WorkshopFeedbackCapture.js', 'WorkshopFeedbackApp.js'
+)
+foreach ($file in $portableScripts) { Copy-RequiredFile "scripts/$file" }
+
+# The local development pages never enable the feedback UI or its recorder.
+# Instrument only the four end-user entry pages in the share copy. Do not
+# instrument the headless export renderer, tests, or external game pages.
+Write-PackageText 'scripts/WorkshopFeedbackConfig.js' "window.SSV_SHARE_FEEDBACK = Object.freeze({version:'$Version'});`r`n"
+$feedbackHead = '<script src="./scripts/WorkshopFeedbackConfig.js"></script><script src="./scripts/WorkshopFeedbackCapture.js"></script>'
+$feedbackUi = '<script src="./scripts/WorkshopFeedbackApp.js"></script>'
+$uiMarker = '<!-- SHARE_FEEDBACK_UI -->'
+foreach ($pageName in @('app.html', 'index.html', 'index.local-only.html', 'offline-progress.html')) {
+    $pagePath = Join-Path $PackageRoot $pageName
+    $html = [IO.File]::ReadAllText($pagePath)
+    $charset = [regex]::Matches($html, '(?i)<meta\s+charset="utf-8"\s*/?>')
+    if ($charset.Count -ne 1 -or $html -match '<script\b[^>]*\bsrc="[^"]*WorkshopFeedback') {
+        throw "Expected one charset and an uninstrumented source page: $pageName"
+    }
+    $html = $html.Insert($charset[0].Index + $charset[0].Length, "`r`n    " + $feedbackHead)
+    if ($pageName -eq 'app.html') {
+        if ([regex]::Matches($html, [regex]::Escape($uiMarker)).Count -ne 1 -or
+            $html.IndexOf($uiMarker) -gt $html.IndexOf('src="./scripts/WorkspaceNavigation.js"')) {
+            throw 'Missing unique pre-navigation feedback UI marker; refusing to build an incomplete share version.'
+        }
+        $html = $html.Replace($uiMarker, $feedbackUi)
+    }
+    [IO.File]::WriteAllText($pagePath, $html, $Utf8)
+}
 
 # Only the production worker dependency graph belongs in a portable build.
 # The experiment README, local diagnostics, proof runners, and developer paths
 # are intentionally excluded.
 $offlineRuntimeFiles = @(
     'audio-master.js', 'audio-merge.cjs', 'bridge.cjs', 'cleanup.cjs',
-    'clock.js', 'flow.js', 'governor.cjs', 'lease.cjs', 'memory-sampler.cjs', 'language.cjs', 'movies.js', 'decoded-cache.cjs', 'frame-pipeline.js', 'verify.cjs',
-    'naming.cjs', 'page.js', 'preflight.cjs', 'profile.cjs', 'queue.cjs',
-    'run.cjs', 'service.cjs'
+    'clock.js', 'flow.js', 'governor.cjs', 'lease.cjs', 'memory-sampler.cjs', 'manual-pause.cjs', 'language.cjs', 'movies.js', 'decoded-cache.cjs', 'frame-pipeline.js', 'verify.cjs',
+    'naming.cjs', 'page.js', 'text-filter.js', 'preflight.cjs', 'profile.cjs', 'queue.cjs', 'task-resources.cjs', 'asset-transfer.cjs',
+    'run.cjs', 'service.cjs', 'service-diagnostics.cjs', 'queue-storage.cjs'
 )
 foreach ($file in $offlineRuntimeFiles) { Copy-RequiredFile "experiments/offline-export/$file" }
 
@@ -198,7 +232,7 @@ if ([IO.File]::Exists($portableMonitorStatePath)) {
     }
     foreach ($collectionName in @('entries', 'metadata', 'cardResources')) {
         foreach ($entry in $portableMonitorState.$collectionName.PSObject.Properties) {
-            foreach ($field in @('staticCardSyncStatus', 'dynamicCardSyncStatus', 'staticCardSaved', 'dynamicCardSaved', 'staticCardVerification', 'dynamicCardVerification')) {
+            foreach ($field in @('staticCardSyncStatus', 'dynamicCardSyncStatus', 'staticCardSaved', 'dynamicCardSaved', 'staticCardVerification', 'dynamicCardVerification', 'staticCardSource', 'dynamicCardSource')) {
                 $entry.Value.PSObject.Properties.Remove($field)
             }
         }
@@ -207,6 +241,10 @@ if ([IO.File]::Exists($portableMonitorStatePath)) {
     $portableMonitorState.resourceRequests = [PSCustomObject]@{}
     $portableMonitorState.lastEnrichmentAt = ''
     $portableMonitorState.enrichmentStatus = [PSCustomObject]@{}
+    # Keep cardResourceHistoryKeys (public paths, needed for quiet upgrades), not
+    # this installation's replay tokens or the sender's most recent alert.
+    $portableMonitorState.PSObject.Properties.Remove('cardResourceReceiptCache')
+    $portableMonitorState.PSObject.Properties.Remove('lastCardResourceDiscovery')
     $portableMonitorState.PSObject.Properties.Remove('portableSnapshot')
     [IO.File]::WriteAllText(
         $portableMonitorStatePath,
@@ -223,12 +261,43 @@ if (-not $runtimeManifest.files -or $runtimeManifest.files.Count -eq 0) {
 foreach ($required in @('fonts/AlimamaShuHeiTi.ttf', 'assets/images/event/text_frame/016.png', 'assets/images/event/log_text_frame/016.png')) {
     if ($runtimeManifest.files -cnotcontains $required) { throw "Required portable runtime asset missing from manifest: $required" }
 }
+Add-Type -AssemblyName System.Drawing
+function Test-RuntimePng([string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { return $false }
+    $stream = [IO.File]::OpenRead($Path)
+    $img = $null
+    try {
+        $header = New-Object byte[] 8
+        if ($stream.Read($header, 0, 8) -ne 8 -or [BitConverter]::ToString($header) -ne '89-50-4E-47-0D-0A-1A-0A') { return $false }
+        $stream.Position = 0
+        $img = [Drawing.Image]::FromStream($stream, $false, $true)
+        return $img.RawFormat.Guid -eq [Drawing.Imaging.ImageFormat]::Png.Guid -and $img.Width -gt 0 -and $img.Height -gt 0
+    } catch { return $false } finally {
+        if ($null -ne $img) { $img.Dispose() }
+        $stream.Dispose()
+    }
+}
+$fallbacksUsed = @()
+$defaultLogFrame = 'assets/images/event/log_text_frame/001.png'
 foreach ($runtimeFile in $runtimeManifest.files) {
     $relativePath = [string]$runtimeFile
     if ([IO.Path]::IsPathRooted($relativePath) -or $relativePath -match '(^|[\\/])\.\.([\\/]|$)') {
         throw "Unsafe runtime asset path: $relativePath"
     }
-    Copy-RequiredFile $relativePath
+    if ($relativePath.EndsWith('.png') -and -not (Test-RuntimePng (Join-Path $SourceRoot $relativePath))) {
+        # A few log-only decorations can be HTML error pages with a .png name.
+        # The default backlog frame is safe for reading. Never substitute the
+        # actual dialogue/video frame, card artwork, or an unknown asset.
+        if ($relativePath -notin @('assets/images/event/log_text_frame/016.png', 'assets/images/event/log_text_frame/0022.png') -or
+            -not (Test-RuntimePng (Join-Path $SourceRoot $defaultLogFrame))) { throw "Invalid PNG in runtime manifest: $relativePath" }
+        Copy-RequiredFile $defaultLogFrame $relativePath
+        $fallbacksUsed += "$relativePath <- $defaultLogFrame"
+    } else {
+        Copy-RequiredFile $relativePath
+    }
+}
+if ($fallbacksUsed.Count) {
+    Write-PackageText 'PORTABLE-ASSET-FALLBACKS.txt' ("以下两侧按「目标 <- 来源」排列。包内这些剧情回看日志装饰框采用默认 001 号日志框，并非同 ID 原图。不替换对话框或成片素材，不改开发机器的缓存。`r`n" + ($fallbacksUsed -join "`r`n") + "`r`n")
 }
 
 Copy-RequiredFile 'start-portable.cmd' 'start-viewer.cmd'
@@ -246,6 +315,9 @@ $portableAppHtmlPath = Join-Path $PackageRoot 'app.html'
 Write-PackageText 'PORTABLE-README.txt' @"
 Shiny Scenario Workshop Portable Edition $Version
 
+分享版专用：05 线上反馈箱。若工坊完全打不开，请先裁剪启动报错截图并遮住敏感信息，
+再到 https://github.com/1Lianjinshushi/ShinyScenarioWorkshop/issues/new 自行新建公开 Issue，附版本号 $Version；请勿上传整份日志。
+
 1. Extract the ZIP completely. Do not run it inside the ZIP preview window.
 2. Double-click start-viewer.cmd.
 3. Your browser opens http://127.0.0.1:8000/app.html automatically.
@@ -256,6 +328,8 @@ Shiny Scenario Workshop Portable Edition $Version
 5. The resource library baseline and the game-update userscript are included. Install Tampermonkey first, then use the workshop's Install/Update Listener Script button and open the game once to establish this computer's baseline.
 6. Keep both the workshop server and the game tab running when official game-session resource checks are needed.
 7. Close the server window to stop the application.
+8. Share edition only: use section 05 to start a short local diagnostic session before reproducing an error.
+   Preview the report before copying it to a public GitHub issue. Nothing is uploaded automatically.
 
 For a short illustrated Chinese guide and the version maintenance log, open Quick-Guide-ZH.pdf in this folder.
 For FFmpeg/FFprobe setup and background video export, open Offline-Export-Guide-ZH.pdf.
@@ -366,12 +440,12 @@ Write-PackageText 'PACKAGE-CONTENTS.txt' (($manifest -join "`r`n") + "`r`n")
 # A portable build must never retain the developer machine's absolute paths.
 # Runtime output is intentionally rooted at the extracted package directory by
 # serve-viewer.py; browser downloads still use the recipient's browser setting.
-$portableTextExtensions = @('.cmd', '.css', '.html', '.js', '.json', '.md', '.ps1', '.py', '.txt')
+$portableTextExtensions = @('.cmd', '.css', '.html', '.js', '.cjs', '.json', '.md', '.ps1', '.py', '.txt')
 $leakedPaths = New-Object Collections.Generic.List[string]
 Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | ForEach-Object {
     if ($portableTextExtensions -contains $_.Extension.ToLowerInvariant()) {
         $content = [IO.File]::ReadAllText($_.FullName)
-        if ($content -match '(?i)\b[A-Z]:[\\/]Users[\\/]' -or $content.Contains($SourceRoot)) {
+        if ($content -match '(?i)\b[A-Z]:[\\/]+(?:Users|AIData)[\\/]' -or $content.Contains($SourceRoot)) {
             $leakedPaths.Add($_.FullName.Substring($PackageRoot.Length + 1))
         }
     }

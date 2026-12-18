@@ -5,6 +5,7 @@ class EffectLayer {
     constructor() {
         this._container = new PIXI.Container();
         this._effectMap = new Map();
+        this._rectBounds = new WeakMap();
     }
 
     get stageObj() { return this._container; }
@@ -34,14 +35,40 @@ class EffectLayer {
         this._effectMap.clear();
     }
 
+    // A hidden still can be removed immediately only when a solid rectangle
+    // really covers the whole logical viewport. Labels alone are not evidence
+    // of coverage: fades, small rectangles and transformed/masked layers stay
+    // on their normal timed path.
+    coversStage(width = 1136, height = 640) {
+        const layer = this._container;
+        if (layer.x || layer.y || layer.rotation || layer.skew?.x || layer.skew?.y
+            || layer.scale.x !== 1 || layer.scale.y !== 1) return false;
+        for (const effect of this._effectMap.values()) {
+            const rect = this._rectBounds.get(effect);
+            if (!rect || !layer.children.includes(effect) || effect.rotation || effect.skew?.x || effect.skew?.y) continue;
+            let opaque = true;
+            for (let node = effect; node; node = node.parent) {
+                if (node.alpha < 1 || node.visible === false || node.renderable === false
+                    || node.mask || node.filters?.length || node.blendMode) { opaque = false; break; }
+            }
+            if (!opaque) continue;
+            const x2 = effect.x + rect.width * effect.scale.x, y2 = effect.y + rect.height * effect.scale.y;
+            if (Math.min(effect.x, x2) <= 0 && Math.min(effect.y, y2) <= 0
+                && Math.max(effect.x, x2) >= width && Math.max(effect.y, y2) >= height) return true;
+        }
+        return false;
+    }
+
     _createTarget(target) {
         switch (target.type) {
             case 'rect': {
                 const graphic = new PIXI.Graphics();
                 graphic.beginFill(this._parseColor(target.color));
-                graphic.drawRect(0, 0, target.width ?? 1136, target.height ?? 640);
+                const width = target.width ?? 1136, height = target.height ?? 640;
+                graphic.drawRect(0, 0, width, height);
                 graphic.endFill();
                 graphic.alpha = target.alpha ?? graphic.alpha;
+                this._rectBounds.set(graphic, { width, height });
                 return graphic;
             }
             case 'circle': {

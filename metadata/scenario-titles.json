@@ -131,41 +131,31 @@
       "eventType": "produce_events",
       "eventId": "201002001",
       "storyTitle": "夏のチョコアイドル",
-      "cardName": "【Candyならいらない】園田智代子",
-      "cardId": "1040100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/201002002": {
       "eventType": "produce_events",
       "eventId": "201002002",
       "storyTitle": "情け-ない",
-      "cardName": "【Candyならいらない】園田智代子",
-      "cardId": "1040100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/201002003": {
       "eventType": "produce_events",
       "eventId": "201002003",
       "storyTitle": "持たざる者のプライド",
-      "cardName": "【Candyならいらない】園田智代子",
-      "cardId": "1040100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/201002004": {
       "eventType": "produce_events",
       "eventId": "201002004",
       "storyTitle": "何度だって正しく輝く",
-      "cardName": "【Candyならいらない】園田智代子",
-      "cardId": "1040100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/201002011": {
       "eventType": "produce_events",
       "eventId": "201002011",
       "storyTitle": "なんて　アイドル",
-      "cardName": "【Candyならいらない】園田智代子",
-      "cardId": "1040100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "game_event_communications/400102001": {
       "eventType": "game_event_communications",
@@ -51535,19 +51525,25 @@
       "eventType": "produce_events",
       "eventId": "202300611",
       "storyTitle": "♡YourColorLip",
-      "source": "sc-viewer.top/name"
+      "cardName": "【Makeup♡Box】市川雛菜",
+      "cardId": "1030230020",
+      "source": "shinycolors.moe"
     },
     "produce_events/202300602": {
       "eventType": "produce_events",
       "eventId": "202300602",
       "storyTitle": "♡ShineHighlighter",
-      "source": "sc-viewer.top/name"
+      "cardName": "【Makeup♡Box】市川雛菜",
+      "cardId": "1030230020",
+      "source": "shinycolors.moe"
     },
     "produce_events/202300601": {
       "eventType": "produce_events",
       "eventId": "202300601",
       "storyTitle": "♡DollEyePalette",
-      "source": "sc-viewer.top/name"
+      "cardName": "【Makeup♡Box】市川雛菜",
+      "cardId": "1030230020",
+      "source": "shinycolors.moe"
     },
     "produce_events/202300311": {
       "eventType": "produce_events",
@@ -53131,105 +53127,79 @@
       "eventType": "produce_events",
       "eventId": "300502501",
       "storyTitle": "夏でもひんやり",
-      "cardName": "【ふいにサマーシャワー】田中摩美々",
-      "cardId": "2030050120",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300502502": {
       "eventType": "produce_events",
       "eventId": "300502502",
       "storyTitle": "ひんやり超えても夏",
-      "cardName": "【ふいにサマーシャワー】田中摩美々",
-      "cardId": "2030050120",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301602701": {
       "eventType": "produce_events",
       "eventId": "301602701",
       "storyTitle": "『ご主人様のために』",
-      "cardName": "【心ノアリカ】桑山千雪",
-      "cardId": "2040160200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301602702": {
       "eventType": "produce_events",
       "eventId": "301602702",
       "storyTitle": "主人さまのために",
-      "cardName": "【心ノアリカ】桑山千雪",
-      "cardId": "2040160200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300402701": {
       "eventType": "produce_events",
       "eventId": "300402701",
       "storyTitle": "じゅわっと、お届け～！",
-      "cardName": "【食堂のリトルアイドル】月岡恋鐘",
-      "cardId": "2040040190",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300402702": {
       "eventType": "produce_events",
       "eventId": "300402702",
       "storyTitle": "いつか、絶対……！",
-      "cardName": "【食堂のリトルアイドル】月岡恋鐘",
-      "cardId": "2040040190",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301902001": {
       "eventType": "produce_events",
       "eventId": "301902001",
       "storyTitle": "Relationship",
-      "cardName": "【あるかもしれない気持ち】和泉愛依",
-      "cardId": "2040190180",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301302801": {
       "eventType": "produce_events",
       "eventId": "301302801",
       "storyTitle": "守ってくれるひと",
-      "cardName": "【今夜からもまた】有栖川夏葉",
-      "cardId": "2040130180",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300302901": {
       "eventType": "produce_events",
       "eventId": "300302901",
       "storyTitle": "身近なようで",
-      "cardName": "【向こう側の君へ】八宮めぐる",
-      "cardId": "2030030150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300302902": {
       "eventType": "produce_events",
       "eventId": "300302902",
       "storyTitle": "浮かぶまま",
-      "cardName": "【向こう側の君へ】八宮めぐる",
-      "cardId": "2030030150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300602801": {
       "eventType": "produce_events",
       "eventId": "300602801",
       "storyTitle": "『良いこと』の予感",
-      "cardName": "【かっこよさの定義】白瀬咲耶",
-      "cardId": "2040060210",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300602802": {
       "eventType": "produce_events",
       "eventId": "300602802",
       "storyTitle": "『かっこよく楽しむ』こと",
-      "cardName": "【かっこよさの定義】白瀬咲耶",
-      "cardId": "2040060210",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300602803": {
       "eventType": "produce_events",
       "eventId": "300602803",
       "storyTitle": "『キミ』も絶対に",
-      "cardName": "【かっこよさの定義】白瀬咲耶",
-      "cardId": "2040060210",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/202301501": {
       "eventType": "produce_events",
@@ -53275,49 +53245,37 @@
       "eventType": "produce_events",
       "eventId": "301602801",
       "storyTitle": "フォトトロ・トピック",
-      "cardName": "【Grow to Glow】桑山千雪",
-      "cardId": "2040160210",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302202001": {
       "eventType": "produce_events",
       "eventId": "302202001",
       "storyTitle": "友達のさそいかた",
-      "cardName": "【なんでもない夏】福丸小糸",
-      "cardId": "2040220150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302202002": {
       "eventType": "produce_events",
       "eventId": "302202002",
       "storyTitle": "ひとことで、大丈夫",
-      "cardName": "【なんでもない夏】福丸小糸",
-      "cardId": "2040220150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200502201": {
       "eventType": "produce_events",
       "eventId": "200502201",
       "storyTitle": "ここから水へ",
-      "cardName": "【ダイブ・My・ハート】田中摩美々",
-      "cardId": "1040050150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200502202": {
       "eventType": "produce_events",
       "eventId": "200502202",
       "storyTitle": "水中でささやく",
-      "cardName": "【ダイブ・My・ハート】田中摩美々",
-      "cardId": "1040050150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200502211": {
       "eventType": "produce_events",
       "eventId": "200502211",
       "storyTitle": "水際はここまで",
-      "cardName": "【ダイブ・My・ハート】田中摩美々",
-      "cardId": "1040050150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/202801001": {
       "eventType": "produce_events",
@@ -53347,137 +53305,103 @@
       "eventType": "produce_events",
       "eventId": "301902101",
       "storyTitle": "かっこいい！",
-      "cardName": "【三つ子の魂えたーなる！】和泉愛依",
-      "cardId": "2040190190",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301902102": {
       "eventType": "produce_events",
       "eventId": "301902102",
       "storyTitle": "憧れだった姿",
-      "cardName": "【三つ子の魂えたーなる！】和泉愛依",
-      "cardId": "2040190190",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300202901": {
       "eventType": "produce_events",
       "eventId": "300202901",
       "storyTitle": "よりみち未来",
-      "cardName": "【分景】風野灯織",
-      "cardId": "2040020230",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302502501": {
       "eventType": "produce_events",
       "eventId": "302502501",
       "storyTitle": "make it",
-      "cardName": "【NAP】緋田美琴",
-      "cardId": "2040250200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301002701": {
       "eventType": "produce_events",
       "eventId": "301002701",
       "storyTitle": "園田の握手会",
-      "cardName": "【metomeスパークル】園田智代子",
-      "cardId": "2030100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301002702": {
       "eventType": "produce_events",
       "eventId": "301002702",
       "storyTitle": "かわいいな、園田さん",
-      "cardName": "【metomeスパークル】園田智代子",
-      "cardId": "2030100140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302502601": {
       "eventType": "produce_events",
       "eventId": "302502601",
       "storyTitle": "Descend",
-      "cardName": "【EYE LEVEL】緋田美琴",
-      "cardId": "2030250050",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302502602": {
       "eventType": "produce_events",
       "eventId": "302502602",
       "storyTitle": "Ascend",
-      "cardName": "【EYE LEVEL】緋田美琴",
-      "cardId": "2030250050",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301502801": {
       "eventType": "produce_events",
       "eventId": "301502801",
       "storyTitle": "ラビたま前線、到来中",
-      "cardName": "【ファストムーン・バーガリア】大崎甜花",
-      "cardId": "2040150200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301502802": {
       "eventType": "produce_events",
       "eventId": "301502802",
       "storyTitle": "ウマウマ",
-      "cardName": "【ファストムーン・バーガリア】大崎甜花",
-      "cardId": "2040150200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301502803": {
       "eventType": "produce_events",
       "eventId": "301502803",
       "storyTitle": "うさぎ星人？",
-      "cardName": "【ファストムーン・バーガリア】大崎甜花",
-      "cardId": "2040150200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200902201": {
       "eventType": "produce_events",
       "eventId": "200902201",
       "storyTitle": "だいたい一緒",
-      "cardName": "【げっと！！！】小宮果穂",
-      "cardId": "1040090150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200902202": {
       "eventType": "produce_events",
       "eventId": "200902202",
       "storyTitle": "だれでも平気",
-      "cardName": "【げっと！！！】小宮果穂",
-      "cardId": "1040090150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200902203": {
       "eventType": "produce_events",
       "eventId": "200902203",
       "storyTitle": "みんなでおそろい",
-      "cardName": "【げっと！！！】小宮果穂",
-      "cardId": "1040090150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200902204": {
       "eventType": "produce_events",
       "eventId": "200902204",
       "storyTitle": "ウサギだらけの夜？",
-      "cardName": "【げっと！！！】小宮果穂",
-      "cardId": "1040090150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/200902211": {
       "eventType": "produce_events",
       "eventId": "200902211",
       "storyTitle": "もうちょっとだけおあずけ",
-      "cardName": "【げっと！！！】小宮果穂",
-      "cardId": "1040090150",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300802901": {
       "eventType": "produce_events",
       "eventId": "300802901",
       "storyTitle": "手を握る、あなたと",
-      "cardName": "【心の交わる場所】幽谷霧子",
-      "cardId": "2040080230",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/202101701": {
       "eventType": "produce_events",
@@ -53555,89 +53479,67 @@
       "eventType": "produce_events",
       "eventId": "302701301",
       "storyTitle": "Birthday Cardigan！",
-      "cardName": "【Present Present】鈴木羽那",
-      "cardId": "2040270140",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301102701": {
       "eventType": "produce_events",
       "eventId": "301102701",
       "storyTitle": "これってツイてる？",
-      "cardName": "【Master ShowPiece】西城樹里",
-      "cardId": "2040110200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300203001": {
       "eventType": "produce_events",
       "eventId": "300203001",
       "storyTitle": "なりゆき",
-      "cardName": "【Master ShowPiece】風野灯織",
-      "cardId": "2040020270",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302002201": {
       "eventType": "produce_events",
       "eventId": "302002201",
       "storyTitle": "とおる１",
-      "cardName": "【アメと風と】浅倉透",
-      "cardId": "2040200170",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302002202": {
       "eventType": "produce_events",
       "eventId": "302002202",
       "storyTitle": "とおる２",
-      "cardName": "【アメと風と】浅倉透",
-      "cardId": "2040200170",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302801301": {
       "eventType": "produce_events",
       "eventId": "302801301",
       "storyTitle": "任せてください",
-      "cardName": "【探偵は二面相】郁田はるき",
-      "cardId": "2040280090",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/302801302": {
       "eventType": "produce_events",
       "eventId": "302801302",
       "storyTitle": "報酬はあなたの笑顔",
-      "cardName": "【探偵は二面相】郁田はるき",
-      "cardId": "2040280090",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301302901": {
       "eventType": "produce_events",
       "eventId": "301302901",
       "storyTitle": "どう見ているか",
-      "cardName": "【誰か越しのあなた】有栖川夏葉",
-      "cardId": "2030130130",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301302902": {
       "eventType": "produce_events",
       "eventId": "301302902",
       "storyTitle": "どう見えているか",
-      "cardName": "【誰か越しのあなた】有栖川夏葉",
-      "cardId": "2030130130",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/309100901": {
       "eventType": "produce_events",
       "eventId": "309100901",
       "storyTitle": "Grrr",
-      "cardName": "【束の間ロアー】七草はづき",
-      "cardId": "2040910100",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/301202801": {
       "eventType": "produce_events",
       "eventId": "301202801",
       "storyTitle": "はらり、と",
-      "cardName": "【かさねいろ】杜野凛世",
-      "cardId": "2040120200",
-      "source": "shinycolors.moe"
+      "source": "sc-viewer.top/name"
     },
     "produce_events/300303001": {
       "eventType": "produce_events",
@@ -53734,6 +53636,486 @@
       "cardName": "【胸の奥に灯る】風野 灯織",
       "cardId": "1050020010",
       "source": "official-game-api"
+    },
+    "produce_events/302102601": {
+      "eventType": "produce_events",
+      "eventId": "302102601",
+      "storyTitle": "また、空を見上げた",
+      "cardName": "【バース・デイ】樋口円香",
+      "cardId": "2040210180",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302002301": {
+      "eventType": "produce_events",
+      "eventId": "302002301",
+      "storyTitle": "『断絶の水』",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302002302": {
+      "eventType": "produce_events",
+      "eventId": "302002302",
+      "storyTitle": "あたかも、吹き荒れる風のように",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302002303": {
+      "eventType": "produce_events",
+      "eventId": "302002303",
+      "storyTitle": "舞踏・視線・火熱",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302002304": {
+      "eventType": "produce_events",
+      "eventId": "302002304",
+      "storyTitle": "地に足を",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801201": {
+      "eventType": "produce_events",
+      "eventId": "302801201",
+      "storyTitle": "あやかし旅館、上京反対！",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801202": {
+      "eventType": "produce_events",
+      "eventId": "302801202",
+      "storyTitle": "妖蛇のトオル",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801203": {
+      "eventType": "produce_events",
+      "eventId": "302801203",
+      "storyTitle": "化け狸のハルキ",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801204": {
+      "eventType": "produce_events",
+      "eventId": "302801204",
+      "storyTitle": "烏天狗のリンゼ",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801205": {
+      "eventType": "produce_events",
+      "eventId": "302801205",
+      "storyTitle": "妖狐のコガネ",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201502201": {
+      "eventType": "produce_events",
+      "eventId": "201502201",
+      "storyTitle": "Viola",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201502202": {
+      "eventType": "produce_events",
+      "eventId": "201502202",
+      "storyTitle": "いいよって、いいな",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201502211": {
+      "eventType": "produce_events",
+      "eventId": "201502211",
+      "storyTitle": "マショウノテンカ",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302301901": {
+      "eventType": "produce_events",
+      "eventId": "302301901",
+      "storyTitle": "He said,",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302402101": {
+      "eventType": "produce_events",
+      "eventId": "302402101",
+      "storyTitle": "ことばあそびときざし",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302402102": {
+      "eventType": "produce_events",
+      "eventId": "302402102",
+      "storyTitle": "『いらない』理由",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201901901": {
+      "eventType": "produce_events",
+      "eventId": "201901901",
+      "storyTitle": "『あたしだけを……』",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201901902": {
+      "eventType": "produce_events",
+      "eventId": "201901902",
+      "storyTitle": "もし、いなかったら",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201901911": {
+      "eventType": "produce_events",
+      "eventId": "201901911",
+      "storyTitle": "ありがとう（離したくない）",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/301902201": {
+      "eventType": "produce_events",
+      "eventId": "301902201",
+      "storyTitle": "出撃、ストレイライト小隊",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/301902202": {
+      "eventType": "produce_events",
+      "eventId": "301902202",
+      "storyTitle": "リーダーの適性",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300102901": {
+      "eventType": "produce_events",
+      "eventId": "300102901",
+      "storyTitle": "王子のための絢爛たる舞踏会",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300102902": {
+      "eventType": "produce_events",
+      "eventId": "300102902",
+      "storyTitle": "すべては高貴なる令嬢のために",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300902801": {
+      "eventType": "produce_events",
+      "eventId": "300902801",
+      "storyTitle": "TUTORIAL",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300902802": {
+      "eventType": "produce_events",
+      "eventId": "300902802",
+      "storyTitle": "BONUS STAGE！",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300902803": {
+      "eventType": "produce_events",
+      "eventId": "300902803",
+      "storyTitle": "BOSS STAGE！！",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/200302201": {
+      "eventType": "produce_events",
+      "eventId": "200302201",
+      "storyTitle": "選ばれた理由",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/200302202": {
+      "eventType": "produce_events",
+      "eventId": "200302202",
+      "storyTitle": "渡す、受け取る",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/200302203": {
+      "eventType": "produce_events",
+      "eventId": "200302203",
+      "storyTitle": "知らないところで",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/200302204": {
+      "eventType": "produce_events",
+      "eventId": "200302204",
+      "storyTitle": "誰かを元気づける人",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/200302211": {
+      "eventType": "produce_events",
+      "eventId": "200302211",
+      "storyTitle": "ひとつ、増えたら",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300702501": {
+      "eventType": "produce_events",
+      "eventId": "300702501",
+      "storyTitle": "秋が来た",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300702502": {
+      "eventType": "produce_events",
+      "eventId": "300702502",
+      "storyTitle": "風に笑って",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/301602901": {
+      "eventType": "produce_events",
+      "eventId": "301602901",
+      "storyTitle": "ひとつじゃないと、だめ？",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/301602902": {
+      "eventType": "produce_events",
+      "eventId": "301602902",
+      "storyTitle": "きらきらのことば",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302202101": {
+      "eventType": "produce_events",
+      "eventId": "302202101",
+      "storyTitle": "今日だけのわがまま",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801401": {
+      "eventType": "produce_events",
+      "eventId": "302801401",
+      "storyTitle": "これってタイムスリップ！？",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801402": {
+      "eventType": "produce_events",
+      "eventId": "302801402",
+      "storyTitle": "80年代アイドル道",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801403": {
+      "eventType": "produce_events",
+      "eventId": "302801403",
+      "storyTitle": "テレビマンの情熱",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/302801404": {
+      "eventType": "produce_events",
+      "eventId": "302801404",
+      "storyTitle": "未来で会いましょう",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/201202301": {
+      "eventType": "produce_events",
+      "eventId": "201202301",
+      "storyTitle": "かして",
+      "cardName": "【しるしひとつ】杜野凛世",
+      "cardId": "1040120140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/201202302": {
+      "eventType": "produce_events",
+      "eventId": "201202302",
+      "storyTitle": "かりて",
+      "cardName": "【しるしひとつ】杜野凛世",
+      "cardId": "1040120140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/201202311": {
+      "eventType": "produce_events",
+      "eventId": "201202311",
+      "storyTitle": "あわひ",
+      "cardName": "【しるしひとつ】杜野凛世",
+      "cardId": "1040120140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/202501501": {
+      "eventType": "produce_events",
+      "eventId": "202501501",
+      "storyTitle": "hey!!",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/202501502": {
+      "eventType": "produce_events",
+      "eventId": "202501502",
+      "storyTitle": "wanna share?",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/202501511": {
+      "eventType": "produce_events",
+      "eventId": "202501511",
+      "storyTitle": "unspoken",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/300502601": {
+      "eventType": "produce_events",
+      "eventId": "300502601",
+      "storyTitle": "光灼く、陰に縁取る",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/301102501": {
+      "eventType": "produce_events",
+      "eventId": "301102501",
+      "storyTitle": "明日へ向かう鍵",
+      "source": "sc-viewer.top/name"
+    },
+    "produce_events/301102601": {
+      "eventType": "produce_events",
+      "eventId": "301102601",
+      "storyTitle": "ぬくもりを感じて",
+      "cardName": "【伝えたいこと、伝わるもの】西城樹里",
+      "cardId": "2030110140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/301102602": {
+      "eventType": "produce_events",
+      "eventId": "301102602",
+      "storyTitle": "ぬくもりを共に",
+      "cardName": "【伝えたいこと、伝わるもの】西城樹里",
+      "cardId": "2030110140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/301802501": {
+      "eventType": "produce_events",
+      "eventId": "301802501",
+      "storyTitle": "またいつものように",
+      "cardName": "【原点回帰行】黛冬優子",
+      "cardId": "2040180220",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200402201": {
+      "eventType": "produce_events",
+      "eventId": "200402201",
+      "storyTitle": "笑顔ば届けるサンタに",
+      "cardName": "【３秒後は笑顔で】月岡恋鐘",
+      "cardId": "1040040150",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200402202": {
+      "eventType": "produce_events",
+      "eventId": "200402202",
+      "storyTitle": "時には魔法使い気分で",
+      "cardName": "【３秒後は笑顔で】月岡恋鐘",
+      "cardId": "1040040150",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200402203": {
+      "eventType": "produce_events",
+      "eventId": "200402203",
+      "storyTitle": "パーティーにお呼ばればい～！",
+      "cardName": "【３秒後は笑顔で】月岡恋鐘",
+      "cardId": "1040040150",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200402204": {
+      "eventType": "produce_events",
+      "eventId": "200402204",
+      "storyTitle": "みっつ数えたら",
+      "cardName": "【３秒後は笑顔で】月岡恋鐘",
+      "cardId": "1040040150",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200402211": {
+      "eventType": "produce_events",
+      "eventId": "200402211",
+      "storyTitle": "理想のクリスマスデート！？",
+      "cardName": "【３秒後は笑顔で】月岡恋鐘",
+      "cardId": "1040040150",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/301502901": {
+      "eventType": "produce_events",
+      "eventId": "301502901",
+      "storyTitle": "空いた時間の使い方",
+      "cardName": "【想定外のラッキーデー】大崎甜花",
+      "cardId": "2040150210",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/301502902": {
+      "eventType": "produce_events",
+      "eventId": "301502902",
+      "storyTitle": "終わりよければ雪もよし",
+      "cardName": "【想定外のラッキーデー】大崎甜花",
+      "cardId": "2040150210",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302102701": {
+      "eventType": "produce_events",
+      "eventId": "302102701",
+      "storyTitle": "な",
+      "cardName": "【透ク】樋口円香",
+      "cardId": "2040210200",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302102702": {
+      "eventType": "produce_events",
+      "eventId": "302102702",
+      "storyTitle": "い",
+      "cardName": "【透ク】樋口円香",
+      "cardId": "2040210200",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302801501": {
+      "eventType": "produce_events",
+      "eventId": "302801501",
+      "storyTitle": "サンタとトナカイ、その人々",
+      "cardName": "【一枚の思い出】郁田はるき",
+      "cardId": "2040280110",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302801502": {
+      "eventType": "produce_events",
+      "eventId": "302801502",
+      "storyTitle": "いつもとキラキラ、その隅々",
+      "cardName": "【一枚の思い出】郁田はるき",
+      "cardId": "2040280110",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302801503": {
+      "eventType": "produce_events",
+      "eventId": "302801503",
+      "storyTitle": "表と裏、その時々",
+      "cardName": "【一枚の思い出】郁田はるき",
+      "cardId": "2040280110",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/202301601": {
+      "eventType": "produce_events",
+      "eventId": "202301601",
+      "storyTitle": "U don't know me",
+      "cardName": "【who are u?】市川雛菜",
+      "cardId": "1040230120",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/202301602": {
+      "eventType": "produce_events",
+      "eventId": "202301602",
+      "storyTitle": "I want 2 know",
+      "cardName": "【who are u?】市川雛菜",
+      "cardId": "1040230120",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/202301611": {
+      "eventType": "produce_events",
+      "eventId": "202301611",
+      "storyTitle": "I can feel y♡u",
+      "cardName": "【who are u?】市川雛菜",
+      "cardId": "1040230120",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200102201": {
+      "eventType": "produce_events",
+      "eventId": "200102201",
+      "storyTitle": "あくとこい",
+      "cardName": "【ひめやかに、夜を纏う】櫻木真乃",
+      "cardId": "1040010140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200102202": {
+      "eventType": "produce_events",
+      "eventId": "200102202",
+      "storyTitle": "いとしのよばと",
+      "cardName": "【ひめやかに、夜を纏う】櫻木真乃",
+      "cardId": "1040010140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/200102211": {
+      "eventType": "produce_events",
+      "eventId": "200102211",
+      "storyTitle": "よばと先生",
+      "cardName": "【ひめやかに、夜を纏う】櫻木真乃",
+      "cardId": "1040010140",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302302001": {
+      "eventType": "produce_events",
+      "eventId": "302302001",
+      "storyTitle": "light up→",
+      "cardName": "【Happy♡place】市川雛菜",
+      "cardId": "2030230100",
+      "source": "shinycolors.moe"
+    },
+    "produce_events/302302002": {
+      "eventType": "produce_events",
+      "eventId": "302302002",
+      "storyTitle": "Let's go look for→→",
+      "cardName": "【Happy♡place】市川雛菜",
+      "cardId": "2030230100",
+      "source": "shinycolors.moe"
     }
   }
 }

@@ -159,3 +159,42 @@ test('intermediate dialogue and untrimmed endings preserve original forward beha
         assert.equal(counts.forward, 1);
     }
 });
+
+function rectangleEnding(choices = false) {
+    return [{ text: 'last', voice: 'final-voice' }, {
+        textFrame: 'off', effectLabel: 'black',
+        effectTarget: { type: 'rect', width: 1136, height: 640, color: '000000' },
+        effectValue: { type: 'from', alpha: 0, time: 5000, easing: 'easeOutQuart' }, waitType: 'effect',
+    }, { textFrame: 'off', stillCtrl: 'off' }, {
+        textFrame: 'off', effectLabel: 'black', effectValue: { type: 'to', alpha: 0, time: 240 }, waitType: 'effect',
+    }, { textFrame: 'off', waitType: 'time', waitTime: 500, nextLabel: 'end' },
+    ...(choices ? [{ select: 'middle' }, { select: 'left' }, { select: 'right' }] : []),
+    { label: 'end', textFrame: 'off' }];
+}
+
+test('native rectangle ending retains the last live card, finishes voice then holds for exactly two seconds', async () => {
+    const raw = rectangleEnding(), snapshot = JSON.stringify(raw);
+    const { proof, player, counts } = harness({ raw });
+    player._scenarioPlayer.playing = true; player._currentVoiceEndHandler = {};
+    player._forward();
+    assert.equal(proof.ending.reason, 'final-dialogue-complete');
+    await proof.step(60, false); assert.equal(proof.ending.startedAt, null);
+    player._scenarioPlayer.playing = false;
+    await proof.step(120, false); assert.equal(proof.ending.startedAt, null);
+    player._currentVoiceEndHandler = null;
+    await proof.step(180, false); assert.equal(proof.ending.startedAt, 3);
+    assert.equal((await proof.step(299, false)).done, false);
+    assert.equal((await proof.step(300, false)).done, true);
+    assert.equal(proof.endedAt, 5); assert.equal(counts.forward, 0); assert.equal(counts.play, 0);
+    assert.equal(counts.animation, 5); assert.equal(counts.audio, 5); assert.equal(counts.render, 5);
+    assert.equal(JSON.stringify(raw), snapshot);
+});
+
+test('rectangle ending never adds a two-second hold to the first two choice branches', () => {
+    for (const choiceNumber of [1, 2, 3]) {
+        const { proof, player, counts } = harness({ raw: rectangleEnding(true), choiceNumber });
+        player._forward();
+        assert.equal(!!proof.ending, choiceNumber === 3);
+        assert.equal(counts.forward, choiceNumber === 3 ? 0 : 1);
+    }
+});

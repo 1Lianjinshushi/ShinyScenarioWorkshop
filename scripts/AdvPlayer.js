@@ -23,6 +23,7 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
 
         this._schedule       = new Schedule();
         this._trackManager   = null;
+        this._trackVisit     = null;
         this._tracks         = [];
         this._pendingSelectEntries = [];
         this._lastChoiceCheckpoint = null;
@@ -99,6 +100,8 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
     // Lifecycle
     // ───────────────────────────────────────────────────────────────────
     start(tracks) {
+        this._trackVisit = null;
+        this._detachVoiceEndListener();
         this._tracks = Array.isArray(tracks) ? tracks : [];
         this._pendingSelectEntries = [];
         this._lastChoiceCheckpoint = this._findInitialChoiceCheckpoint(this._tracks);
@@ -127,8 +130,8 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         }
     }
 
-    pause()  { this._paused = true; }
-    resume() { this._paused = false; }
+    pause()  { this._paused = true; this._scenarioPlayer.setPaused?.(true); }
+    resume() { this._paused = false; this._scenarioPlayer.setPaused?.(false); }
     setAutoEnabled(enabled) {
         if (this._mainController && this._mainController.setAutoEnabled) {
             this._mainController.setAutoEnabled(enabled);
@@ -352,6 +355,8 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         this._state = State.WAITING;
         if (this._mode !== SpeedMode.AUTO) return;
         if (this._autoWaitTime > 0) return;
+        const visit = this._trackVisit;
+        if (!visit || visit.forwardScheduled || this._voiceEndListener?.visit === visit) return;
         if (this._isFast4Mode) {
             this._registerScheduleForward();
             return;
@@ -359,22 +364,32 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
 
         const v = this._currentVoice;
         // Producer bubble loops forever — don't wait for it; just auto-advance.
-        if (!v || this._currentVoiceIsLooping) {
+        // A short voice can have ended before the final glyph. Its lifetime
+        // listener was installed at onset; never wait for that end twice.
+        if (!v || this._currentVoiceIsLooping || !this._currentVoiceEndHandler) {
             this._registerScheduleForward();
             return;
         }
 
         // Regular voice: wait for it to end before auto-advancing (mirrors enza).
         // Attach 'end' listener with a fallback timeout in case the event never fires.
-        const onEnd = () => {
-            if (this._currentVoice !== v) return;
-            this._registerScheduleForward();
-        };
         if (typeof v.once === 'function') {
-            v.once('end', onEnd);
+            // The real end and the watchdog compete for the same ticket.
+            // A stale watchdog must never detach a newer voice's listener.
+            const listener = { visit, voice: v, fn: null, cancel: null };
+            const onEnd = listener.fn = () => {
+                if (this._voiceEndListener !== listener) return;
+                this._detachVoiceEndListener();
+                if (this._trackVisit === visit && this._currentVoice === v) {
+                    this._registerScheduleForward(0, visit);
+                }
+            };
             const dur = (v.duration && v.duration > 0) ? v.duration * 1000 + 800 : 6000;
-            const tid = setTimeout(() => { this._detachVoiceEndListener(); onEnd(); }, dur);
-            this._voiceEndListener = { voice: v, fn: onEnd, tid };
+            this._voiceEndListener = listener;
+            // Count only playback time: opening the log pauses the voice, too.
+            listener.cancel = this._schedule.register(onEnd, dur);
+            v.once('end', onEnd);
+            v.once('ended', onEnd);
         } else {
             this._registerScheduleForward();
         }
@@ -383,12 +398,13 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
     _detachVoiceEndListener() {
         const e = this._voiceEndListener;
         if (!e) return;
-        try {
-            if (e.voice && typeof e.voice.off === 'function') e.voice.off('end', e.fn);
-            else if (e.voice && typeof e.voice.removeListener === 'function') e.voice.removeListener('end', e.fn);
-        } catch(_) {}
-        if (e.tid != null) clearTimeout(e.tid);
         this._voiceEndListener = null;
+        try {
+            const off = e.voice.off || e.voice.removeListener;
+            off?.call(e.voice, 'end', e.fn);
+            off?.call(e.voice, 'ended', e.fn);
+        } catch(_) {}
+        e.cancel?.();
     }
 
     _detachCurrentVoiceEndHandler() {
@@ -410,21 +426,29 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         this._detachCurrentVoiceEndHandler();
         this._currentVoiceKeepActive = !!keepActive;
         if (!voice || typeof voice.once !== 'function') return;
-        let done = false;
         const onEnd = () => {
-            if (done || this._currentVoice !== voice) return;
-            done = true;
+            if (this._currentVoiceEndHandler?.fn !== onEnd || this._currentVoice !== voice) return;
+            this._detachCurrentVoiceEndHandler();
             this._currentVoiceKeepActive = false;
-            this._currentVoiceEndHandler = null;
             this._scenarioPlayer.controlVoicePlayingAnimation(null);
         };
+        this._currentVoiceEndHandler = { voice, fn: onEnd };
         voice.once('end', onEnd);
         voice.once('ended', onEnd);
-        this._currentVoiceEndHandler = { voice, fn: onEnd };
     }
 
-    _registerScheduleForward(extra = 0) {
-        this._schedule.register(() => this._forward(), this._waitTime + extra);
+    _registerScheduleForward(extra = 0, visit = this._trackVisit) {
+        if (!visit || this._trackVisit !== visit || visit.forwardScheduled) return;
+        const ticket = visit.forwardScheduled = {};
+        ticket.cancel = this._schedule.register(() => {
+            if (this._trackVisit !== visit || visit.forwardScheduled !== ticket) return;
+            if (!extra && (this._mode !== SpeedMode.AUTO || !this._isWaiting())) return;
+            if (extra && visit.timedPage) {
+                visit.deadlineReached = true;
+                if (this._scenarioPlayer.playing || visit.reading) return;
+            }
+            this._forward();
+        }, this._waitTime + extra);
     }
 
     _addDeferredTask(fn) {
@@ -445,6 +469,8 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
 
     _handleFatalError(message, err, context = {}) {
         if (this._fatalError) return;
+        this._trackVisit = null;
+        this._detachVoiceEndListener();
         this._fatalError = { message, err, context };
         console.error(message, context, err);
         const box = new PIXI.Container();
@@ -467,6 +493,7 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
     // Tap / forward / control
     // ───────────────────────────────────────────────────────────────────
     _onTap() {
+        if (this._paused || this._fatalError) return;
         this.emit('tap');
         if (this._mode !== SpeedMode.MANUAL) return;
         if (this._state === State.PLAYING)      this._endTrack();
@@ -491,9 +518,13 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
     }
 
     _forward() {
-        if (!this._trackManager) return;
+        if (!this._trackManager || !this._trackVisit) return;
         if (!this._trackManager.currentTrack) return;
         if (this._selectList.active) return;
+        // Invalidate before stopping media (which can synchronously emit an end).
+        // A repeated index, reused row object or voiceKeep is still a new visit.
+        this._trackVisit = null;
+        this._scenarioPlayer._cancelPendingPlay?.();
         this._scenarioPlayer.hideIndicators();
 
         // Detach any pending AUTO 'voice end' listener — otherwise it can fire
@@ -538,13 +569,15 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         }
     }
 
-    _onPlayText() {
-        if (this._isRebuildingLogJump) return;
+    _onPlayText(visit) {
+        if (this._isRebuildingLogJump || (visit && visit !== this._trackVisit)) return;
+        if (visit?.scriptLocked) return;
         this._changeToPlaying();
     }
 
-    _onEndText(ctrl) {
-        if (this._isRebuildingLogJump) return;
+    _onEndText(ctrl, visit = this._trackVisit) {
+        if (this._isRebuildingLogJump || !visit || visit !== this._trackVisit || visit.textEnded) return;
+        visit.textEnded = true;
         // Stop the producer looping bubble — fires whether typewriter finished
         // naturally OR via tap (endText() path also goes through here).
         if (this._currentVoiceIsLooping && this._currentVoice) {
@@ -556,7 +589,16 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
             this._scenarioPlayer.controlVoicePlayingAnimation(null);
         }
 
-        if (ctrl && ctrl.lock) {
+        if (visit.timedPage) {
+            // Keep the original deadline if it leaves room for the usual
+            // reading pause. A longer translation or textWait can outlast it.
+            visit.reading = true;
+            this._schedule.register(() => {
+                if (visit !== this._trackVisit || !visit.timedPage) return;
+                visit.reading = false;
+                if (visit.deadlineReached) this._forward();
+            }, this._waitTime);
+        } else if (ctrl && ctrl.lock) {
             if (!this._isLocked()) this._changeToWaiting();
         } else {
             this._forward();
@@ -566,11 +608,25 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
     _onControl(e) {
         if (!e) return;
         if (e.opensLog) { this._openLog(); return; }
-        // Mode change — if waiting and there are scheduled events, complete them;
-        // otherwise step forward right now (matches enza _changeMode)
-        if (this._isWaiting()) {
-            if (this._schedule.hasEvents) this._schedule.completeAll();
-            else this._forward();
+        const visit = this._trackVisit;
+        if (visit?.timedPage && (e.mode !== SpeedMode.AUTO || e.soundDisabled)) {
+            // Only AUTO granted this page a deadline. Turning it off while
+            // typing or reading revokes BOTH the deadline and its dwell timer.
+            visit.timedPage = visit.scriptLocked = false;
+            visit.forwardScheduled?.cancel?.();
+            visit.forwardScheduled = false;
+            this._autoWaitTime = 0;
+            this._state = this._scenarioPlayer.playing ? State.PLAYING : State.WAITING;
+        }
+        // A mode command is not a tap. Retire the old delay and arm the
+        // current page under the new preset, without cutting a running voice.
+        const waiting = this._isWaiting() && this._trackVisit;
+        if (waiting) {
+            if (this._mode === e.mode && this._waitTime === e.waitTime
+                && this._isFast4Mode === (!!e.soundDisabled && e.effectSpeed >= 8)) return;
+            waiting.forwardScheduled?.cancel?.();
+            waiting.forwardScheduled = false;
+            this._detachVoiceEndListener();
         }
         this._setMode(e.mode);
         this._effectSpeed = e.effectSpeed || 1;
@@ -589,6 +645,10 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
                 this._currentVoiceKeepActive = false;
                 this._scenarioPlayer.controlVoicePlayingAnimation(null);
             }
+        }
+        if (waiting && waiting === this._trackVisit) {
+            this._changeToWaiting();
+            if (e.mode === SpeedMode.MANUAL) this._scenarioPlayer._showArrow?.();
         }
         if (this._isFast4Mode) {
             this._forceEndSkippableTrack();
@@ -666,6 +726,7 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
 
     _resetForLogJump(options = {}) {
         this.pause();
+        this._trackVisit = null;
         this._detachVoiceEndListener();
         this._detachCurrentVoiceEndHandler();
         this._soundController.removeAll();
@@ -842,6 +903,9 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
     // ───────────────────────────────────────────────────────────────────
     _playTrack(e) {
         if (!e) return;
+        const visit = this._trackVisit = { forwardScheduled: false };
+        this._detachVoiceEndListener();
+        this._scenarioPlayer._cancelPendingPlay?.();
         const currentIndex = this._trackManager ? this._trackManager.currentIndex : -1;
         const historyPosition = this._playHistory.push(currentIndex) - 1;
         this._currentHistoryPosition = historyPosition;
@@ -887,20 +951,23 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         // Producer bubble: if the speaker is the producer and no voice is specified,
         // play the looping bubble sound (mirrors EventViewer SoundManager lines 54-57)
         const isProducer = (speaker === 'プロデューサー' || speaker === '制作人');
-        const effectiveVoice = voice || (isProducer ? PRODUCER_BUBBLE_KEY : null);
-        const voiceIsLooping = !voice && isProducer;
+        const voiceIsLooping = !voice && isProducer && !!text;
+        const effectiveVoice = voice || (voiceIsLooping ? PRODUCER_BUBBLE_KEY : null);
+        const delayedBubble = voiceIsLooping && textWait > 0;
 
         // Voice & lipDuration
         if (e.lipAnimDuration) {
             lipDuration = e.lipAnimDuration;          // seconds (CharacterStage convention)
-        } else if (effectiveVoice) {
+        }
+        const startVoice = () => {
+            if (e.lipAnimDuration || !effectiveVoice) return;
             this._detachCurrentVoiceEndHandler();
             this._currentVoice = this._soundController.control('voice', effectiveVoice, null, voiceIsLooping);
             this._currentVoiceIsLooping = voiceIsLooping;
             this._bindCurrentVoiceEndHandler(this._currentVoice, !!voice && !!voiceKeep);
             lipDuration = (this._currentVoice && this._currentVoice.duration)
                 ? this._currentVoice.duration : undefined;   // already seconds
-        }
+        };
 
         const commandJumped = this._handleCommand(command, commandKey, nextLabel);
 
@@ -913,12 +980,23 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         if (speaker !== undefined) this._scenarioPlayer.controlSpeaker(speaker);
         if (text) {
             this._scenarioPlayer.setTextControl(textCtrl || 'p');
-            this._scenarioPlayer.play(text, textWait || 0);
+            this._scenarioPlayer.play(text, textWait || 0, delayedBubble ? () => {
+                if (this._trackVisit !== visit) return;
+                startVoice();
+                this._scenarioPlayer.controlVoicePlayingAnimation(this._currentVoice);
+            } : null, visit);
+            // Waiting for authored text must not leave the track FREE and
+            // skip it before its pending typewriter/bubble has even started.
+            if (textWait > 0) this._changeToPlaying();
             this._scenarioLogLayer.stackTrack(e, { trackIndex: currentIndex, historyPosition });
         } else if (textCtrl) {
             this._scenarioPlayer.setTextControl(textCtrl);
         }
         if (textFrame !== undefined) this._scenarioPlayer.controlFrame(textFrame);
+        // Prepare the speaker, frame and first glyph before starting ordinary
+        // dialogue audio. No arbitrary audio offset: explicit voice-only/textWait
+        // cues and voiceKeep retain their authored timing.
+        if (!delayedBubble) startVoice();
         this._scenarioPlayer.controlVoicePlayingAnimation(this._currentVoice);
 
         // Layers
@@ -931,7 +1009,9 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         const instantStill = instantStillPending && (charStill !== undefined || still !== undefined);
         if (charStill !== undefined) this._stillLayer.control(charStill, { instant: instantStill });
         if (still     !== undefined) this._stillLayer.control(still, { instant: instantStill });
-        if (stillCtrl !== undefined) this._stillLayer.control(stillCtrl);
+        if (stillCtrl !== undefined) this._stillLayer.control(stillCtrl, {
+            instant: stillCtrl === 'off' && this._effectLayer.coversStage(),
+        });
         if (instantStillPending) this._instantStillAfterMovie = false;
 
         // BGM / SE
@@ -969,6 +1049,8 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         this._autoWaitTime = (effectiveAutoWaitTime > 0 && this._mode === SpeedMode.AUTO)
             ? effectiveAutoWaitTime : 0;
         if (this._autoWaitTime > 0) {
+            visit.timedPage = !!text && (!textCtrl || textCtrl === 'p' || textCtrl === 'l')
+                && textFrame !== 'off' && !waitType && !movie && !gameEventCommunicationMovie && !select;
             this._changeToLocked();
             this._registerScheduleForward(this._autoWaitTime);
         }
@@ -982,8 +1064,7 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
                 const choiceReturnLead = this._choiceReturnLeadDelay(e, delay);
                 if (choiceReturnLead != null) {
                     this._schedule.register(() => {
-                        if (this._trackManager
-                            && this._trackManager.currentTrack === e
+                        if (this._trackVisit === visit
                             && !this._choiceReturnTransitionPromise) {
                             this.emit('choiceReturnLeadIn', {
                                 track: e,
@@ -993,15 +1074,16 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
                         }
                     }, choiceReturnLead);
                 }
-                this._schedule.register(() => this._handleWaitEnd(), delay);
+                this._schedule.register(() => this._handleWaitEnd(visit), delay);
             } else if (waitType === WaitType.EFFECT) {
                 Promise.all(Q).then(() => {
                     // Enza defers wait completion through FrameTween/update, not a browser timer.
-                    this._addDeferredTask(() => this._handleWaitEnd());
+                    if (this._trackVisit === visit) this._addDeferredTask(() => this._handleWaitEnd(visit));
                 });
             }
         }
 
+        visit.scriptLocked = this._isLocked();
         if (this._isFast4Mode && skipActionType !== 'unskippable') {
             this._forceEndSkippableTrack();
         }
@@ -1067,8 +1149,10 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
         return `shinymaster.scenario.command.${eventType}.${eventId}.${commandKey}`;
     }
 
-    _handleWaitEnd() {
+    _handleWaitEnd(visit = this._trackVisit) {
+        if (!visit || visit !== this._trackVisit) return;
         this._addDeferredTask(() => {
+            if (this._trackVisit !== visit) return;
             this._changeToFree();
             this._forward();
         });
@@ -1084,11 +1168,13 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
                 else if (layer && typeof layer.endEffects === 'function') layer.endEffects();
             });
         if (this._currentSkipActionType === 'time') {
-            this._addDeferredTask(() => this._schedule.completeAll());
+            const visit = this._trackVisit;
+            this._addDeferredTask(() => { if (visit && this._trackVisit === visit) this._schedule.completeAll(); });
         }
     }
 
     _controlMovie(url, seUrl) {
+        const visit = this._trackVisit;
         const mainStage = this._mainController.stageObj;
         const prevMainVisible = mainStage.visible;
         const prevMainInteractiveChildren = mainStage.interactiveChildren;
@@ -1104,15 +1190,19 @@ class AdvPlayer extends PIXI.utils.EventEmitter {
             seUrl,
             soundController: this._soundController,
         }).then(() => {
+            if (!visit || this._trackVisit !== visit) return;
             mainStage.visible = prevMainVisible;
             mainStage.interactiveChildren = prevMainInteractiveChildren;
             this._interactionLayer.interactive = prevInteractionInteractive;
             this._instantStillAfterMovie = true;
-            this._handleWaitEnd();
+            // Retire this movie before advancing. A later reset would clear
+            // the *next* movie when two movie tracks are adjacent.
             this._addDeferredTask(() => {
+                if (this._trackVisit !== visit) return;
                 this._movieLayer.reset();
                 this._isMoviePlaying = false;
             });
+            this._handleWaitEnd(visit);
         });
     }
 }

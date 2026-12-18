@@ -38,6 +38,71 @@ function pause(child, phase = 'audio-decode') {
         requiredMiB: 64, message: '系统空闲内存不足，已暂停当前任务' });
 }
 
+function manualAck(child) {
+    const message = child.sent.findLast(m => m.type === 'manual-pause');
+    child.emit('message', { type: 'manual-paused', requestId: message.requestId, phase: 'render' });
+}
+function resumeAck(child, resumed = true) {
+    const message = child.sent.findLast(m => m.type === 'manual-resume');
+    child.emit('message', { type: 'manual-resume-result', requestId: message.requestId, resumed, reason: 'test memory' });
+}
+
+test('manual single pause releases execution slot only after ACK, resumes original child without losing progress', async t => {
+    const { queue, children } = fixture(t);
+    const { ids } = queue.submit([item('490280001'), item('490280002')]); queue.start(ids);
+    children[0].emit('message', { type: 'progress', stage: 'render', encodedFrames: 75 });
+    queue.pause(ids[0]); assert.equal(queue.get(ids[0]).state, 'pausing'); assert.equal(children.length, 1);
+    manualAck(children[0]); assert.equal(queue.get(ids[0]).state, 'paused'); assert.equal(children.length, 2);
+    assert.equal(queue.list().activeWorkers, 1); assert.equal(queue.list().parkedWorkers, 1);
+    await queue.resume(ids[0]); assert.equal(queue.get(ids[0]).state, 'queued');
+    children[1].emit('close', 1);
+    assert.equal(queue.get(ids[0]).state, 'resuming'); assert.equal(children.length, 2);
+    resumeAck(children[0]); assert.equal(queue.get(ids[0]).state, 'running');
+    assert.equal(queue.get(ids[0]).progress.encodedFrames, 75);
+    children[0].emit('close', 1);
+});
+
+test('pause-all stops dispatch and start-all restores FIFO including a pause ACK still in flight', async t => {
+    const { queue, children } = fixture(t);
+    const { ids } = queue.submit(Array.from({ length: 4 }, (_, n) => item(String(490280001 + n))));
+    queue.start(ids, undefined, 'high-speed', 2); queue.pauseAll();
+    assert(queue.list().queuePaused); assert.equal(queue.get(ids[2]).state, 'paused');
+    manualAck(children[0]); assert.equal(children.length, 2);
+    await assert.rejects(queue.resume(ids[0]), /全部开始/);
+    await queue.startAll(undefined, 'high-speed', 2);
+    resumeAck(children[0]); manualAck(children[1]); resumeAck(children[1]);
+    assert.equal(queue.list().activeWorkers, 2); assert.equal(children.length, 2);
+    assert.equal(queue.get(ids[2]).state, 'queued');
+    for (let i = 0; i < 4; i++) children[i].emit('close', 1);
+});
+
+test('unsafe manual resume stays parked, cancellation and late ACK cannot resurrect it', async t => {
+    const { queue, children } = fixture(t);
+    const { ids } = queue.submit([item('490280001')]); queue.start(ids); queue.pause(ids[0]); manualAck(children[0]);
+    await queue.resume(ids[0]); resumeAck(children[0], false);
+    assert.equal(queue.get(ids[0]).state, 'paused'); assert.equal(queue.list().activeWorkers, 0);
+    await queue.resume(ids[0]); queue.cancel(ids[0]); resumeAck(children[0]);
+    assert.equal(queue.get(ids[0]).state, 'cancelling'); children[0].emit('close', 1);
+    assert.equal(queue.get(ids[0]).state, 'cancelled');
+});
+
+test('pause-all wins over an outstanding memory resume ACK', async t => {
+    const { queue, children } = fixture(t); const { ids } = queue.submit([item('490280001')]); queue.start(ids);
+    pause(children[0]); const pending = queue.resume(ids[0]);
+    const requestId = children[0].sent.at(-1).requestId;
+    queue.pauseAll(); children[0].emit('message', { type: 'memory-resume-result', requestId, resumed: true });
+    await pending; assert.equal(queue.get(ids[0]).state, 'pausing'); manualAck(children[0]);
+    assert.equal(queue.get(ids[0]).state, 'paused'); assert(queue.queuePaused); children[0].emit('close', 1);
+});
+
+test('service restart keeps unstarted manual pauses but marks live checkpoints interrupted', t => {
+    const { queue, root, options, children } = fixture(t);
+    const { ids } = queue.submit([item('490280001'), item('490280002')]); queue.start(ids); queue.pauseAll(); manualAck(children[0]);
+    const restored = new ExportQueue(root, options);
+    assert(restored.queuePaused); assert.equal(restored.get(ids[0]).state, 'interrupted');
+    assert.equal(restored.get(ids[1]).state, 'paused'); children[0].emit('close', 1);
+});
+
 test('memory pause preserves the same worker and blocks the next queued job', async t => {
     const { queue, children } = fixture(t);
     const { ids } = queue.submit([item('4902005026'), item('4902005027')]);

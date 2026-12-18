@@ -1,0 +1,18 @@
+/* Use the bundled QingYin face for HTML controls as well as Chinese playback.
+   Keep this sheet after page styles so font: inherit cannot restore a fallback.
+   The supplied B face is already weighted; do not add synthetic bold. */
+@font-face {
+  font-family: "SSV QingYin UI";
+  src: url("./fonts/FZFWQINGYINTIJWB.TTF") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+body button,
+body .button-link,
+#scenario-edit-panel button {
+  font-family: "SSV QingYin UI", "Microsoft YaHei UI", sans-serif;
+  font-weight: 400;
+  font-synthesis: none;
+}

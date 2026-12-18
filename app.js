@@ -123,7 +123,7 @@ async function apiPost(path, payload, contentType = 'application/json') {
         body,
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `本地接口返回 HTTP ${response.status}`);
+    if (!response.ok || data.error) throw new Error(data.error || `本地接口返回 HTTP ${response.status}`);
     return data;
 }
 
@@ -257,6 +257,7 @@ async function fetchScenario() {
         return true;
     } catch (error) {
         state.tracks = null;
+        globalThis.SSVFeedbackCapture?.record('text-pack', 'SSV-TXT-EXTRACT', 'extract');
         setBadge('source-badge', '抓取失败', 'warn');
         setGlobalStatus(`抓取失败：${error.message}`, 'error');
         return false;
@@ -970,16 +971,18 @@ async function cacheCompleteResources(options = {}) {
         state.cachedLocally = failures.length === 0;
         ui['play-local'].disabled = !state.cachedLocally;
         if (failures.length) {
+            globalThis.SSVFeedbackCapture?.record('workshop', 'SSV-WS-CACHE', 'resources');
             ui['cache-progress-text'].textContent = `后台缓存完成：成功 ${completed - failures.length + 1} 项，失败 ${failures.length} 项；播放时会自动联网补齐。`;
             if (!automatic) setGlobalStatus('资源缓存完成，但有文件下载失败；播放时会自动联网补齐。', 'error');
         } else {
             ui['cache-progress-bar'].style.width = '100%';
-            ui['cache-progress-text'].textContent = `本地缓存就绪，共 ${completed + 1} 项；后续播放无需重复下载。`;
+            ui['cache-progress-text'].textContent = `本地播放资源已缓存，共 ${completed + 1} 项；直出会复用同路径文件，另行检查并解码音频。`;
             if (!automatic) setGlobalStatus(`完整资源已缓存，共 ${completed + 1} 项。`, 'good');
         }
         return { failures, cachedLocally: state.cachedLocally, count: completed + 1 };
     } catch (error) {
         if (generation === state.cacheGeneration) {
+            globalThis.SSVFeedbackCapture?.record('workshop', 'SSV-WS-CACHE', 'resources');
             ui['cache-progress-text'].textContent = `后台缓存暂未完成：${error.message}；播放时仍会自动联网补齐。`;
             if (!automatic) setGlobalStatus(`资源缓存失败：${error.message}`, 'error');
         }
@@ -1128,6 +1131,7 @@ async function handleCsvSelection(event) {
             }
         }
     } catch (error) {
+        globalThis.SSVFeedbackCapture?.record('translation', 'SSV-TR-IMPORT', 'csv');
         state.csvText = '';
         state.csvName = '';
         state.csvEventType = '';
@@ -1233,6 +1237,7 @@ async function handleBatchCsvSelection(event) {
                 });
                 setCurrentTranslationCsv(target.eventType, target.eventId, file.name, text, true, workflow);
             } catch (error) {
+                globalThis.SSVFeedbackCapture?.record('translation', 'SSV-TR-IMPORT', 'batch');
                 failures.push(`${file.name}：${error.message}`);
             }
         }
@@ -1246,10 +1251,10 @@ async function handleBatchCsvSelection(event) {
     report.appendChild(summary);
     if (successes.length) {
         const line = document.createElement('div');
-        line.textContent = successes.slice(0, 8).map(item => item.line).join('；');
+        line.textContent = successes.map(item => item.line).join('；');
         report.appendChild(line);
     }
-    failures.slice(0, 8).forEach((failure) => {
+    failures.forEach((failure) => {
         const line = document.createElement('div');
         line.className = 'bad';
         line.textContent = failure;
@@ -1310,6 +1315,7 @@ async function loadSavedTranslationForCurrentScenario() {
         );
     } catch (error) {
         state.translationAvailable = false;
+        globalThis.SSVFeedbackCapture?.record('translation', 'SSV-TR-IMPORT', 'csv');
         setBadge('translation-badge', '本地 CSV 格式错误', 'warn');
         setGlobalStatus(`已找到本地 CSV，但无法读取：${error.message}`, 'error');
     }
@@ -1395,6 +1401,7 @@ async function buildTranslatedJson() {
         state.translationAvailable = true;
         setGlobalStatus(`汉化 JSON 已合成并留档：${exportResult.saved}`, merged.report.missing ? 'error' : 'good');
     } catch (error) {
+        globalThis.SSVFeedbackCapture?.record('translation', 'SSV-TR-BUILD', 'merge');
         setGlobalStatus(`合成失败：${error.message}`, 'error');
     } finally {
         ui['build-translation'].disabled = false;
@@ -1435,6 +1442,7 @@ async function playChineseScenario() {
         updateActionAvailability();
     } catch (error) {
         if (playbackWindow && !playbackWindow.closed) playbackWindow.close();
+        globalThis.SSVFeedbackCapture?.record('translation', 'SSV-TR-PREVIEW', 'preview');
         setGlobalStatus(`汉化播放准备失败：${error.message}`, 'error');
         updateActionAvailability();
     }
@@ -1450,6 +1458,7 @@ async function playEditScenario() {
         updateActionAvailability();
     } catch (error) {
         if (playbackWindow && !playbackWindow.closed) playbackWindow.close();
+        globalThis.SSVFeedbackCapture?.record('translation', 'SSV-TR-PREVIEW', 'editor');
         setGlobalStatus(`编辑模式准备失败：${error.message}`, 'error');
         updateActionAvailability();
     }

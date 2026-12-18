@@ -95,6 +95,105 @@ test('movie cache restores every frame and completion marker', async t => {
     assert(await cache.restore('movie', key, target));
     assert.deepEqual(fs.readdirSync(target).sort(), Object.keys(files).sort());
 });
+test('cache inventory checks each ancestor once per entry, not once per leaf', t => {
+    const { cache } = cacheFixture(t);
+    const dirs = [];
+    for (let n = 0; n < 32; n++) {
+        const dir = cache.entry('pcm', n.toString(16).padStart(64, '0'));
+        fs.mkdirSync(dir, { recursive: true });
+        for (const name of ['audio.f32', 'audio.json', 'manifest.json']) fs.writeFileSync(path.join(dir, name), '{}');
+        dirs.push(dir);
+    }
+    let ancestors = 0;
+    for (let p = dirs[0];; p = path.dirname(p)) {
+        ancestors++;
+        if (path.dirname(p) === p) break;
+    }
+    const lstat = fs.lstatSync, calls = new Map();
+    t.mock.method(fs, 'lstatSync', (file, ...args) => {
+        const p = path.resolve(file); calls.set(p, (calls.get(p) || 0) + 1);
+        return lstat(file, ...args);
+    });
+    try {
+        for (const dir of dirs) {
+            assert.equal(cache.inspect(dir).length, 3);
+            for (const name of ['audio.f32', 'audio.json', 'manifest.json'])
+                assert.equal(calls.get(path.join(dir, name)), 1, 'every leaf is checked exactly once');
+        }
+        assert.equal(calls.get(cache.root), dirs.length, 'shared ancestors are not revisited for each leaf');
+        const actual = [...calls.values()].reduce((a, b) => a + b, 0);
+        const legacy = dirs.length * (ancestors + 1 + 3 * (ancestors + 2));
+        assert.equal(actual, dirs.length * (ancestors + 1 + 3));
+        assert(actual < legacy * 0.45, 'synthetic inventory should remove over half the lstat calls');
+        t.diagnostic(`32-entry synthetic inventory: ${actual} lstat calls; legacy algorithm ${legacy}`);
+    } finally { t.mock.restoreAll(); }
+});
+test('cache inventory rejects linked and non-file direct children without touching them', async t => {
+    const { cache, sources, targets } = cacheFixture(t);
+    assert(await cache.publish('pcm', key, sources));
+    const leaf = path.join(cache.entry('pcm', key), 'audio.f32');
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (file, ...args) => path.resolve(file) === leaf
+        ? { isSymbolicLink: () => true, isFile: () => true } : lstat(file, ...args));
+    try {
+        assert.throws(() => cache.inspect(cache.entry('pcm', key)), /not regular/);
+        assert.equal(await cache.restore('pcm', key, targets), false);
+        assert.equal(await cache.publish('pcm', key, sources), false);
+        assert.equal(fs.readFileSync(leaf).length, 2048);
+    } finally { t.mock.restoreAll(); }
+    fs.unlinkSync(leaf); fs.mkdirSync(leaf); fs.writeFileSync(path.join(leaf, 'keep'), 'keep');
+    assert.throws(() => cache.inspect(cache.entry('pcm', key)), /not regular/);
+    assert.equal(await cache.publish('pcm', key, sources), false);
+    assert.equal(fs.readFileSync(path.join(leaf, 'keep'), 'utf8'), 'keep');
+});
+test('same-length PCM corruption is still rejected before overwriting job copies', async t => {
+    const { cache, sources, targets } = cacheFixture(t);
+    assert(await cache.publish('pcm', key, sources));
+    assert(await cache.restore('pcm', key, targets));
+    const leaf = path.join(cache.entry('pcm', key), 'audio.f32');
+    fs.writeFileSync(leaf, Buffer.alloc(2048, 5));
+    assert.equal(await cache.restore('pcm', key, targets), false);
+    assert.deepEqual(fs.readFileSync(targets['audio.f32']), fs.readFileSync(sources['audio.f32']));
+    assert(await cache.publish('pcm', key, sources));
+    assert(await cache.restore('pcm', key, targets));
+});
+test('cache capacity and LRU continue to cover other decoder namespaces', async t => {
+    const { cache, sources, targets } = cacheFixture(t, 7000);
+    const peer = new DecodedCache(cache.root, 'b'.repeat(16), async () => {}, 7000);
+    assert(await cache.publish('pcm', key, sources));
+    assert(await peer.publish('pcm', key, sources));
+    fs.utimesSync(cache.entry('pcm', key), new Date(1000), new Date(1000));
+    fs.utimesSync(peer.entry('pcm', key), new Date(2000), new Date(2000));
+    assert(await cache.restore('pcm', key, targets));
+    assert(await peer.publish('pcm', 'c'.repeat(64), sources));
+    assert(fs.existsSync(cache.entry('pcm', key)), 'restored entry is most recently used');
+    assert(!fs.existsSync(peer.entry('pcm', key)), 'older other-namespace entry is evicted');
+    const bytes = fs.readdirSync(cache.root).filter(n => /^[a-f0-9]{16}-/.test(n))
+        .flatMap(n => cache.inspect(path.join(cache.root, n))).reduce((sum, f) => sum + f.stat.size, 0);
+    assert(bytes <= 7000);
+    assert(fs.existsSync(targets['audio.f32']));
+});
+test('independent cache processes serialize publication within their shared budget', async t => {
+    const { cache, sources, targets } = cacheFixture(t, 4500);
+    const execFile = require('node:util').promisify(require('node:child_process').execFile);
+    const script = `const { DecodedCache } = require(process.argv[1]);
+        const options = JSON.parse(process.argv[2]);
+        const cache = new DecodedCache(options.root, options.namespace, async () => {}, 4500);
+        cache.publish('pcm', options.key, options.sources).then(ok => {
+            if (!ok) throw new Error('publication failed');
+        }).catch(error => { console.error(error); process.exitCode = 1; });`;
+    const publish = k => execFile(process.execPath, ['-e', script, path.join(runtime, 'decoded-cache.cjs'),
+        JSON.stringify({ root: cache.root, namespace, key: k, sources })], { windowsHide: true, timeout: 15000 });
+    await Promise.all([publish(key), publish('b'.repeat(64))]);
+    const entries = fs.readdirSync(cache.root).filter(n => /^[a-f0-9]{16}-/.test(n));
+    assert.equal(entries.length, 1);
+    assert(!entries[0].includes('.partial'));
+    const bytes = cache.inspect(path.join(cache.root, entries[0])).reduce((sum, f) => sum + f.stat.size, 0);
+    assert(bytes <= 4500);
+    assert(!fs.existsSync(path.join(cache.root, '.cache.lock')));
+    assert(await cache.restore('pcm', entries[0].split('-').at(-1), targets));
+    assert.deepEqual(fs.readFileSync(targets['audio.f32']), fs.readFileSync(sources['audio.f32']));
+});
 function browserFixture({ pipeline = true, throwing = false } = {}) {
     let callbacks, elapsed = 0, closed = 0;
     class Encoder {

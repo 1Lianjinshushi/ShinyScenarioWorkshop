@@ -386,6 +386,7 @@ async function showScenarioEntryPage(initialType, initialLanguage) {
             });
             applyScenarioIndex(items, 'live index');
         } catch (err) {
+            globalThis.SSVFeedbackCapture?.record('player', 'SSV-PLAY-LOAD', 'index');
             console.error('[entry] scan failed', err);
             status.textContent = 'Failed to scan. Use manual path instead.';
             categorySelect.innerHTML = `<option value="all">all</option>`;

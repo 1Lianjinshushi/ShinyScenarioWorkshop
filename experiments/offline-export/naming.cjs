@@ -1,7 +1,9 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
-const core = require('../../scripts/GameUpdateMonitorCore.js');
-const { safeFilenamePart } = require('../../scripts/ScenarioStoryMetadata.js');
+const { viewerRoot, trustedTopLink } = require('./service-diagnostics.cjs');
+const scripts = path.join(viewerRoot(__dirname), 'scripts');
+const core = require(path.join(scripts, 'GameUpdateMonitorCore.js'));
+const { safeFilenamePart } = require(path.join(scripts, 'ScenarioStoryMetadata.js'));
 const videoRoot = root => path.join(root, 'exports/offline-videos');
 function safePart(value, fallback, limit) {
     let result = safeFilenamePart(value, fallback);
@@ -49,10 +51,10 @@ function checkedDirectory(root, directory) {
     if (!target.startsWith(base + path.sep)) throw new Error('Video directory outside export root');
     let current = target;
     while (current !== base) {
-        if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) throw new Error('Linked output directory refused');
+        if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink() && !trustedTopLink(current)) throw new Error('Linked output directory refused');
         current = path.dirname(current);
     }
-    if (fs.existsSync(base) && fs.lstatSync(base).isSymbolicLink()) throw new Error('Linked output root refused');
+    if (fs.existsSync(base) && fs.lstatSync(base).isSymbolicLink() && !trustedTopLink(base)) throw new Error('Linked output root refused');
     return target;
 }
 function publishVideo(root, job, source) {

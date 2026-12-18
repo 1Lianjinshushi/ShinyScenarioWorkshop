@@ -10,8 +10,10 @@ const os = require('node:os');
 const { once } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const { limits, Governor } = require('./governor.cjs');
-const { acquireWorker, withLease } = require('./lease.cjs');
-const { Preflight, hashFile } = require('./preflight.cjs');
+const { acquireWorker, acquireLock, withLease } = require('./lease.cjs');
+const { ManualPause } = require('./manual-pause.cjs');
+const { Preflight, hashFile, ResourceDownloadPause } = require('./preflight.cjs');
+const { downloadBytes, trustedBgmUrl, SharedBgmCache } = require('./asset-transfer.cjs');
 const { profile, audioMemoryBytes, AUDIO_PCM_FORMAT, validAudioCache, validateDecodedAudio } = require('./profile.cjs');
 const { addMedia } = require('./audio-merge.cjs');
 const { cleanup } = require('./cleanup.cjs');
@@ -19,7 +21,7 @@ const { exportLanguage } = require('./language.cjs');
 const { DecodedCache } = require('./decoded-cache.cjs');
 const { quickVerify, VerificationPolicy } = require('./verify.cjs');
 const verificationPolicy = new VerificationPolicy(process.env.SSV_PROOF_VERIFICATION || 'auto');
-const root = path.resolve(__dirname, '../..');
+const root = require('./service-diagnostics.cjs').viewerRoot(__dirname);
 const input = process.argv[2] || '4902005026';
 const inputFile = /^\d+$/.test(input) ? null : path.resolve(input);
 const eventId = inputFile ? path.basename(inputFile).replace(/(?:\.zh-cn)?\.json$/i, '') : input;
@@ -43,6 +45,9 @@ const output = jobId ? path.join(root, 'exports/offline-jobs', jobId) : runTag ?
 fs.mkdirSync(output, { recursive: true });
 const log = (...values) => console.log(new Date().toISOString(), ...values);
 const governor = new Governor(policy, log);
+const network = new AbortController();
+const bgmCache = new SharedBgmCache(path.join(root, 'exports/.bgm-cache'));
+const downloadOptions = { signal: network.signal, offline: process.env.SSV_PROOF_OFFLINE === '1' };
 governor.diskPath = output;
 const ffmpeg = process.env.SSV_FFMPEG || 'D:/ffmpeg/bin/ffmpeg.exe';
 const ffprobe = process.env.SSV_FFPROBE || 'D:/ffmpeg/bin/ffprobe.exe';
@@ -63,12 +68,17 @@ const decodedCache = process.env.SSV_PROOF_DECODE_CACHE === '0' ? null : new Dec
         // approval while owning the shared cache lease.
         if (governor.cancelled) throw new Error('Export cancelled');
     }, undefined, waitHooks('等待另一任务完成缓存读写'));
-const withAllocation = (bytes, phase, work) => withLease(path.join(root, 'exports/.offline-allocation.lock'),
-    () => governor.checkpoint(phase), async () => {
+const withAllocation = async (bytes, phase, work) => {
+    await governor.manual?.checkpoint(phase);
+    const result = await withLease(path.join(root, 'exports/.offline-allocation.lock'),
+    () => governor.checkpoint(phase), () => governor.manual.critical(async () => {
         // Sample after obtaining the lease, not before a peer's allocation.
         await governor.allocation(bytes, phase);
         return work();
-    }, waitHooks('等待另一任务释放大块内存处理通道（' + phase + '）'));
+    }), waitHooks('等待另一任务释放大块内存处理通道（' + phase + '）'));
+    await governor.manual.checkpoint(phase);
+    return result;
+};
 const json = (name, value) => fs.writeFileSync(path.join(output, name), JSON.stringify(value, null, 2));
 const stageTimings = [], waitTimings = [];
 function waitHooks(reason) {
@@ -95,6 +105,9 @@ const progress = (stage, detail = {}, force = false) => {
         log('STAGE', stage);
     }
     lastDetail = stage === lastPhase ? { ...lastDetail, ...detail } : detail;
+    // Waiting messages bypass Preflight.update; keep its elapsed clocks live
+    // without another polling timer or unthrottled job.json writes.
+    if (stage === 'preflight') Object.assign(lastDetail, preflight.timing());
     lastPhase = stage;
     if (!force && Date.now() - lastProgress < 500) return;
     lastProgress = Date.now();
@@ -130,28 +143,7 @@ function localAsset(relative) {
     return fs.existsSync(previous) ? previous : checked(root, relative);
 }
 async function download(url) {
-    if (process.env.SSV_PROOF_OFFLINE === '1') throw new Error(`Offline preflight: not cached (${url})`);
-    let last;
-    for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-            const r = await fetch(url, { signal: AbortSignal.timeout(30000) });
-            if (!r.ok) {
-                const error = new Error(`HTTP ${r.status}: ${url}`);
-                error.permanent = r.status >= 400 && r.status < 500 && r.status !== 429;
-                await r.body?.cancel(); throw error;
-            }
-            const cap = 128 * 1024 * 1024;
-            if (Number(r.headers.get('content-length')) > cap) { await r.body.cancel(); throw new Error('Download exceeds 128 MiB budget'); }
-            const chunks = []; let bytes = 0;
-            for await (const chunk of r.body) {
-                bytes += chunk.length;
-                if (bytes > cap) throw new Error('Download exceeds 128 MiB budget');
-                chunks.push(chunk);
-            }
-            return Buffer.concat(chunks);
-        } catch (e) { last = e; if (e.permanent) break; }
-    }
-    throw last;
+    return downloadBytes(url, downloadOptions);
 }
 async function acquireAsset(relative) {
     let file, source;
@@ -162,31 +154,59 @@ async function acquireAsset(relative) {
     if (/^(?:movies\/idols\/card\/|images\/content\/(?:idols|support_idols)\/card\/)/.test(asset)) {
         candidates.push('https://cf-static.shinycolors.moe/' + asset);
     }
-    let bytes, failure;
+    let bytes, failure, cacheHit = false;
     for (const candidate of candidates) {
         try {
-            bytes = await download(candidate);
+            if (trustedBgmUrl(relative) === candidate) {
+                const result = await bgmCache.get(relative, { ...downloadOptions,
+                    onFetch: () => preflight.update({ preflightPhase: 'resource-download' }, true) });
+                bytes = result.bytes;
+                cacheHit = result.cacheHit;
+                source = result.cacheHit ? 'shared verified BGM cache' : candidate;
+            } else bytes = await download(candidate);
             if (bytes.subarray(0, 40).toString().match(/<!doctype|<html/i)) throw new Error(`Not an asset: ${candidate}`);
             if (asset.endsWith('.mp4') && bytes.subarray(4, 8).toString() !== 'ftyp') throw new Error(`Invalid MP4: ${candidate}`);
-            source = candidate;
+            source ||= candidate;
             break;
-        } catch (error) { failure = error; bytes = null; }
+        } catch (error) {
+            if (network.signal.aborted) throw network.signal.reason;
+            // If one viable source timed out, another mirror's 404 does not
+            // prove the first source is missing.
+            if (failure?.code !== 'RESOURCE_TIMEOUT' || error.code === 'RESOURCE_TIMEOUT') failure = error;
+            bytes = null; source = null;
+        }
     }
-    if (!bytes) throw new Error(`Required asset missing (${relative}): ${failure?.message}`);
+    if (!bytes) throw failure || new Error(`无法取得所需资源：${relative}`);
     file = checked(path.join(output, 'cache'), relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, bytes);
+    const partial = file + '.' + crypto.randomUUID() + '.partial';
+    try { fs.writeFileSync(partial, bytes, { flag: 'wx' }); fs.renameSync(partial, file); }
+    finally { fs.rmSync(partial, { force: true }); }
     log('Acquired', relative, bytes.length);
-    return { file, source };
+    return { file, source, cacheHit };
 }
 const preflight = new Preflight({ resolve: localAsset, acquire: acquireAsset,
-    checkpoint: () => { progress('preflight', { resources: inventory.size }); return governor.checkpoint('preflight'); } });
+    acquisitionPhase: relative => trustedBgmUrl(relative) ? 'resource-shared' : 'resource-download',
+    checkpoint: () => governor.checkpoint('preflight'),
+    onProgress: (detail, force) => progress('preflight', detail, force),
+    isControlError: error => governor.cancelled || governor.current?.action === 'abort' || !!error?.fatal
+        || /^Export cancelled$|safety governor|Export safety abort|磁盘剩余空间不足/.test(error?.message || '') });
 const inventory = preflight.inventory;
+function assertPreflight() {
+    json('preflight-report.json', preflight.report());
+    preflight.assert();
+}
 function lowPriority(process) {
     try { os.setPriority(process.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) {}
     return process;
 }
 async function ff(args, { threads = 1, phase = 'ffmpeg' } = {}) {
+    await governor.manual.checkpoint(phase);
+    const result = await governor.manual.critical(() => ffExclusive(args, { threads, phase }));
+    await governor.manual.checkpoint(phase);
+    return result;
+}
+async function ffExclusive(args, { threads = 1, phase = 'ffmpeg' } = {}) {
     if (![1, 2, 4].includes(threads)) throw new Error('Unsupported FFmpeg thread budget');
     for (;;) {
         // Stream-copy/AAC/checking must not hold the large PCM allocation lease
@@ -357,11 +377,23 @@ async function masterAudioExclusive(page, frames, parameters) {
 }
 
 (async () => {
-    let browser, page, session, server, encoder, elementary, unlock, succeeded = false;
-    const cancel = () => { governor.cancel(); };
+    let browser, page, session, server, encoder, elementary, unlock, lifetime, succeeded = false;
+    governor.manual = new ManualPause({
+        check: async () => {
+            await governor.sample();
+            if (governor.current.action === 'abort') throw Object.assign(new Error('导出磁盘剩余空间不足 512 MiB，已停止写入。'), { fatal: true });
+            if (governor.current.action !== 'run') throw new Error('安全复检未通过，请检查内存和磁盘余量后再继续。');
+        },
+        park: () => { unlock?.(); unlock = null; },
+        unpark: slot => { unlock = acquireWorker(root, { ...process.env, SSV_PROOF_SLOT: String(slot) }); },
+        notify: detail => { if (process.connected) process.send(detail); },
+    });
+    const cancel = () => { governor.cancel(); network.abort(new Error('Export cancelled')); };
     const control = message => {
         if (message?.type === 'cancel') cancel();
         if (message?.type === 'memory-resume') governor.requestMemoryResume(message.requestId);
+        if (message?.type === 'manual-pause') governor.manual.request(message.requestId);
+        if (message?.type === 'manual-resume') governor.manual.resume(message.requestId, message.slot);
         if (message?.type === 'memory-settings' && /^[a-f0-9]{32}$/.test(message.token || '')) {
             try {
                 const settings = governor.updateMemoryPolicy(message.settings);
@@ -373,6 +405,7 @@ async function masterAudioExclusive(page, frames, parameters) {
     };
     try {
         unlock = acquireWorker(root);
+        if (jobId) lifetime = acquireLock(path.join(root, `exports/.offline-lifetime-${jobId}.lock`));
         process.on('SIGINT', cancel); process.on('SIGTERM', cancel);
         process.on('message', control); process.on('disconnect', cancel);
         progress('preflight', {}, true);
@@ -387,22 +420,26 @@ async function masterAudioExclusive(page, frames, parameters) {
         json('source-manifest.json', { eventId, sourceUrl, sourcePath: localSource || null, sha256: sha(sourceBytes), nodes: raw.length });
         const scripts = [...fs.readFileSync(path.join(root, 'index.html'), 'utf8')
             .matchAll(/<script src="([^\"]+)"/g)].map(m => m[1]).filter(src => !src.endsWith('/RuntimeDiagnostics.js'));
-        for (const src of [...scripts, './fonts/FOT-HummingPro-B.OTF', './fonts/FZFWQINGYINTIJWB.TTF',
+        const runtimeFiles = [...scripts, './fonts/FOT-HummingPro-B.OTF', './fonts/FZFWQINGYINTIJWB.TTF',
             './experiments/offline-export/clock.js', './experiments/offline-export/flow.js',
-            './experiments/offline-export/movies.js', './experiments/offline-export/page.js',
-            './experiments/offline-export/frame-pipeline.js', './experiments/offline-export/audio-master.js']) {
+            './experiments/offline-export/movies.js', './experiments/offline-export/text-filter.js', './experiments/offline-export/page.js',
+            './experiments/offline-export/frame-pipeline.js', './experiments/offline-export/audio-master.js'];
+        preflight.beginPhase('runtime-file', runtimeFiles.length);
+        for (const src of runtimeFiles) {
             await preflight.stage(src, 'runtime-file', async () => {
                 const file = checked(root, src);
                 if (!fs.existsSync(file) || !fs.statSync(file).isFile() || !fs.statSync(file).size) throw new Error('启动必需文件缺失或为空');
             });
         }
+        preflight.beginPhase('runtime-tool', 3);
         for (const binary of [ffmpeg, ffprobe, chromium])
             await preflight.stage(binary, 'runtime-tool', async () => { if (!fs.existsSync(binary)) throw new Error('Required executable missing'); });
-        json('preflight-report.json', preflight.report()); preflight.assert();
+        assertPreflight();
         const html = '<!doctype html><html><head><base href="/"><style>html,body{margin:0;background:black;overflow:hidden}</style>'
             + '<script src="/experiments/offline-export/clock.js"></script>'
             + scripts.map(src => `<script src="${src}"></script>`).join('')
             + '<script src="/experiments/offline-export/flow.js"></script><script src="/experiments/offline-export/movies.js"></script>'
+            + '<script src="/experiments/offline-export/text-filter.js"></script>'
             + '<script src="/experiments/offline-export/page.js"></script>'
             + '<script src="/experiments/offline-export/frame-pipeline.js"></script></head><body></body></html>';
         server = http.createServer((req, res) => {
@@ -481,15 +518,21 @@ async function masterAudioExclusive(page, frames, parameters) {
         }
         await openBrowserPage('/proof?clock=offline');
         const resources = await page.evaluate(({ raw, options }) => proof.describe(raw, options), { raw, options });
-        for (const [, url] of resources) await preflight.ensure(resourcePath(url));
+        await preflight.ensureAll(resources.map(([, url]) => resourcePath(url)));
         json('resource-manifest.json', Object.fromEntries(inventory));
+        // Required-file failures are already actionable. Do not hide them behind
+        // minutes of unrelated image/movie/audio preprocessing.
+        assertPreflight();
+        preflight.beginPhase('font-decode', 1);
         await preflight.stage('fonts', 'font-decode', () => page.evaluate(async () => {
             for (const [name, url] of [['proof-jp', './fonts/FOT-HummingPro-B.OTF'], ['proof-zh', './fonts/FZFWQINGYINTIJWB.TTF']])
                 await new FontFace(name, `url("${url}")`).load();
         }));
+        assertPreflight();
         let textureBytes = 0;
-        for (const [relative] of inventory) {
-            if (/\.(png|jpe?g|webp)$/i.test(relative)) {
+        const imageResources = [...inventory.keys()].filter(relative => /\.(png|jpe?g|webp)$/i.test(relative));
+        preflight.beginPhase('image-decode', imageResources.length);
+        for (const relative of imageResources) {
                 const pixels = await preflight.stage(relative, 'image-decode', () => page.evaluate(async url => {
                 const response = await fetch(url);
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -501,70 +544,94 @@ async function masterAudioExclusive(page, frames, parameters) {
                 finally { bitmap.close(); }
                 }, './' + relative));
                 textureBytes += (pixels || 0) * 8;
-            }
         }
+        assertPreflight();
         const movieMetadata = {};
-        for (const entry of resources.filter(([, url]) => url.endsWith('.mp4'))) {
-            if (!inventory.has(resourcePath(entry[1]))) continue;
+        const movieResources = resources.filter(([, url]) => url.endsWith('.mp4'))
+            .filter((entry, index, all) => all.findIndex(other => other[1] === entry[1]) === index);
+        preflight.beginPhase('movie-decode', movieResources.length);
+        for (const entry of movieResources) {
             const prepared = await preflight.stage(entry[1], 'movie-decode', () => prepareMovies([entry]));
             if (prepared) Object.assign(movieMetadata, prepared);
         }
         json('movie-metadata.json', movieMetadata);
+        assertPreflight();
         // Report an unavailable shared decoder once, not as dozens of missing
         // resources. Its output rate is independent of the system audio device.
+        preflight.beginPhase('audio-context', 1);
         const decoder = await preflight.stage('浏览器音频解码器', 'audio-context', () => page.evaluate(() => proof.initAudioDecoder()));
-        if (!decoder) { json('preflight-report.json', preflight.report()); preflight.assert(); }
+        if (!decoder) assertPreflight();
         json('audio-decoder.json', decoder);
         const audioMetadata = {};
-        for (const [, url] of resources.filter(([, url]) => url.endsWith('.m4a') || movieMetadata[url]?.hasAudio)) {
-            if (audioMetadata[url]) continue;
-            if (!inventory.has(resourcePath(url))) continue;
+        const audioResources = [...new Set(resources.filter(([, url]) => url.endsWith('.m4a') || movieMetadata[url]?.hasAudio)
+            .map(([, url]) => url))];
+        let audioCacheHits = 0, audioDecodedCount = 0;
+        preflight.beginPhase('audio-cache', audioResources.length);
+        preflight.update({ audioCacheHits, audioDecodedCount });
+        for (const url of audioResources) {
             await preflight.stage(url, 'audio-decode', async () => {
+            preflight.update({ preflightPhase: 'audio-cache-read' });
             const sourceHash = inventory.get(resourcePath(url)).sha256;
             const pcm = path.join(output, 'audio', sha(Buffer.from(url)).slice(0, 16) + '.browser.f32');
             const completion = pcm + '.json';
             fs.mkdirSync(path.dirname(pcm), { recursive: true });
-            if (decodedCache && !fs.existsSync(completion)) await decodedCache.restore('pcm', sourceHash,
-                { 'audio.f32': pcm, 'audio.json': completion });
+            const restored = decodedCache && !fs.existsSync(completion) && await preflight.measure('audio-cache-read',
+                () => decodedCache.restore('pcm', sourceHash, { 'audio.f32': pcm, 'audio.json': completion }));
             let cached;
             try { cached = JSON.parse(fs.readFileSync(completion, 'utf8')); } catch (_) {}
-            if (!validAudioCache(cached, sourceHash, fs.existsSync(pcm) ? fs.statSync(pcm).size : 0)) {
+            const reusable = validAudioCache(cached, sourceHash, fs.existsSync(pcm) ? fs.statSync(pcm).size : 0);
+            if (!reusable) {
+                preflight.update({ preflightPhase: 'audio-decode' }, true);
                 const probe = JSON.parse(cp.execFileSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,channels',
                     '-of', 'json', localAsset(resourcePath(url))], { encoding: 'utf8', windowsHide: true, timeout: 15000 }));
                 const audio = probe.streams.find(s => s.codec_type === 'audio');
                 const seconds = Number(probe.format.duration);
                 if (!audio || !Number.isFinite(seconds) || seconds <= 0 || seconds * 48000 * 8 > 256 * 1024 * 1024)
                     throw new Error('Audio missing, invalid or too long');
-                await withAllocation(seconds * 48000 * Math.max(2, audio.channels) * 4 * 3 + 32 * 1024 * 1024, 'audio-decode', async () => {
+                await preflight.measure('audio-decode', () => withAllocation(seconds * 48000 * Math.max(2, audio.channels) * 4 * 3 + 32 * 1024 * 1024, 'audio-decode', async () => {
                 let metadata;
                 const partial = pcm + '.partial';
                 const fd = fs.openSync(partial, 'w');
                 try {
-                    metadata = await page.evaluate(url => proof.decodeAudio(url), url);
+                    metadata = await preflight.measure('audio-browser-decode', () => page.evaluate(url => proof.decodeAudio(url), url), 'audio-decode');
                     validateDecodedAudio(metadata);
                     if (metadata.samples * 8 > 256 * 1024 * 1024) throw new Error('Audio too large for this proof decoder');
+                    await preflight.measure('audio-transfer', async () => {
                     for (let start = 0; start < metadata.samples; start += 48000) {
                         await governor.checkpoint('audio-decode');
                         const chunk = await page.evaluate(start => proof.audioChunk(start), start);
-                        fs.writeSync(fd, Buffer.from(chunk, 'base64'));
+                        const bytes = Buffer.from(chunk, 'base64');
+                        if (bytes.length !== Math.min(48000, metadata.samples - start) * 8)
+                            throw new Error('Incomplete decoded PCM chunk');
+                        if (fs.writeSync(fd, bytes) !== bytes.length) throw new Error('Incomplete decoded PCM write');
+                        preflight.update({ currentResourceRatio: Math.min(1, (start + 48000) / metadata.samples) });
                     }
+                    });
                 } finally { fs.closeSync(fd); await page.evaluate(() => { proof.decodedAudio = null; }); }
                 if (fs.statSync(partial).size !== metadata.samples * 8) throw new Error('Incomplete decoded PCM');
                 fs.renameSync(partial, pcm);
                 fs.writeFileSync(completion, JSON.stringify({ ...AUDIO_PCM_FORMAT, sourceHash, samples: metadata.samples }));
                 log('Browser decoded', url, metadata.duration);
-                });
-            }
+                }));
+                audioDecodedCount++;
+            } else audioCacheHits++;
             const samples = fs.statSync(pcm).size / 8;
-            if (decodedCache) await decodedCache.publish('pcm', sourceHash, { 'audio.f32': pcm, 'audio.json': completion });
+            // A verified restore already copied a complete, job-owned buffer.
+            // Re-publishing it only repeats hashing and blocks the peer worker;
+            // later cache eviction cannot affect this job's private copy.
+            if (decodedCache && !(restored && reusable)) await preflight.measure('audio-cache-write',
+                () => decodedCache.publish('pcm', sourceHash, { 'audio.f32': pcm, 'audio.json': completion }));
             audioMetadata[url] = { duration: samples / AUDIO_PCM_FORMAT.sampleRate, samples, pcm, ...AUDIO_PCM_FORMAT };
+            preflight.update({ audioCacheHits, audioDecodedCount, currentResourceRatio: 0 });
             });
         }
         json('audio-metadata.json', audioMetadata);
         if (decodedCache) json('decoded-cache-report.json', decodedCache.stats);
+        assertPreflight();
+        preflight.beginPhase('encoder-support', 1);
         await preflight.stage('H.264 1080p60', 'encoder-support', () => page.evaluate(() => proof.checkEncoder()));
         preflight.finished = true;
-        json('preflight-report.json', preflight.report()); preflight.assert();
+        assertPreflight();
         log('PREFLIGHT PASSED', inventory.size, 'resources; local-only rendering');
         if (mode === 'prepare' || mode === 'preflight') { log('PREPARED', output); return; }
         const heap = await page.context().newCDPSession(page);
@@ -676,6 +743,10 @@ async function masterAudioExclusive(page, frames, parameters) {
             }
             const report = await page.evaluate(() => proof.report());
             if (report.endedAt == null) throw new Error('Scenario failed to reach End');
+            if (report.dialogueCheck?.version !== 2 || report.dialogueCheck.failure
+                || (report.dialogueCheck.expectedPages != null && report.dialogueCheck.expectedPages !== report.dialogueCheck.checked)
+                || report.dialogueCheck.checked !== report.dialogueCheck.complete.length)
+                throw new Error('DIALOGUE_INCOMPLETE：直出未获得所有普通对白的完整显示记录');
             report.wallSeconds = (performance.now() - started) / 1000;
             report.frameTiming = frameTiming;
             report.encodedFrames = count;
@@ -710,8 +781,10 @@ async function masterAudioExclusive(page, frames, parameters) {
                 '-movflags', '+faststart', '-shortest', '-y', partialVideo], { phase: 'audio-encode-mux' });
             const decision = verificationPolicy.report(), verificationMode = decision.effectiveMode;
             progress('verify', { outputPath: finalVideo, encodedFrames: count, verificationMode }, true);
-            const verification = await quickVerify(partialVideo, count, { ffprobe, governor,
-                onProgress: verifyPart => progress('verify', { verifyPart }, true) });
+            await governor.manual.checkpoint('verify');
+            const verification = await governor.manual.critical(() => quickVerify(partialVideo, count, { ffprobe, governor,
+                onProgress: verifyPart => progress('verify', { verifyPart }, true) }));
+            await governor.manual.checkpoint('verify');
             Object.assign(verification, decision, { mode: verificationMode });
             if (verificationMode === 'full') {
                 const started = Date.now(), threads = policy.speedMode === 'high-speed' && os.cpus().length >= 4 ? 4 : 2;
@@ -782,10 +855,29 @@ async function masterAudioExclusive(page, frames, parameters) {
         succeeded = true;
         log('OUTPUT', output);
     } catch (error) {
-        if (unlock) json('failure.json', { message: error.message, phase: governor.phase, cancelled: governor.cancelled });
+        if (unlock || lifetime) {
+            const failure = { message: error.message, phase: governor.phase, cancelled: governor.cancelled,
+                attemptId: process.env.SSV_PROOF_ATTEMPT_ID || '' };
+            if (String(error.message).includes('DIALOGUE_INCOMPLETE')) {
+                failure.code = 'DIALOGUE_INCOMPLETE';
+                // This reads only the failed row, on the error path before the browser closes.
+                if (page && !page.isClosed()) {
+                    try { failure.dialogue = await page.evaluate(() => window.proof?.dialogueCheck?.report.failure); }
+                    catch (_) { /* Keep the track/time/text already present in the error message. */ }
+                }
+            }
+            if (error instanceof ResourceDownloadPause && !governor.cancelled) {
+                Object.assign(failure, { code: 'RESOURCE_TIMEOUT', path: error.resourcePath, phase: 'preflight',
+                    timeoutMs: error.timeoutMs, timeoutKind: error.timeoutKind });
+            }
+            json('failure.json', failure);
+            if (failure.code === 'RESOURCE_TIMEOUT' && jobId && process.connected) {
+                process.send({ type: 'resource-timeout', ...failure });
+            }
+        }
         throw error;
     } finally {
-        if (unlock) {
+        if (unlock || lifetime) {
             json('preflight-report.json', preflight.report());
             json('load-report.json', governor.report());
         }
@@ -798,7 +890,7 @@ async function masterAudioExclusive(page, frames, parameters) {
             process.off('SIGINT', cancel); process.off('SIGTERM', cancel);
             process.off('message', control); process.off('disconnect', cancel);
             try {
-                if (unlock && process.env.SSV_PROOF_CLEANUP === '1') {
+                if ((unlock || lifetime) && process.env.SSV_PROOF_CLEANUP === '1') {
                     progress('cleanup', {}, true);
                     try { cleanup(output, { success: succeeded, managed: !!jobId }); }
                     catch (error) {
@@ -807,14 +899,14 @@ async function masterAudioExclusive(page, frames, parameters) {
                     }
                 }
             } finally {
-                if (unlock) {
+                if (unlock || lifetime) {
                     const previous = stageTimings.at(-1), now = Date.now();
                     if (previous && previous.seconds == null) { previous.endedAt = new Date(now).toISOString(); previous.seconds = (now - Date.parse(previous.startedAt)) / 1000; }
                     try {
                         json('stage-timings.json', { stages: stageTimings, waits: waitTimings });
                         json('stability-report.json', verificationPolicy.report());
                     }
-                    finally { unlock(); }
+                    finally { unlock?.(); lifetime?.(); }
                 }
             }
         }

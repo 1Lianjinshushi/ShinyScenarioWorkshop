@@ -449,7 +449,19 @@ button.primary:hover:not(:disabled) { background: linear-gradient(135deg, #ff78a
 .monitor-card-resource span { color: var(--muted); font-size: 11px; }
 .monitor-card-resource-actions { justify-content: flex-end; flex-wrap: wrap; }
 .monitor-card-resource-actions .button-link,
+.monitor-card-resource-actions button,
 .monitor-resource-upload span { min-height: 34px; padding: 7px 11px; font-size: 11px; }
+.monitor-resource-info { flex: 1 1 220px; min-width: 0; }
+.monitor-resource-state { overflow-wrap: anywhere; line-height: 1.6; }
+.monitor-resource-state.good { color: #8cddb3; }
+.monitor-resource-state.warn { color: #edbc83; }
+.monitor-card-resource-actions { flex: 0 1 auto; }
+.monitor-resource-official { border-color: rgba(105,217,163,.35); }
+.monitor-resource-alternatives { font-size: 11px; }
+.monitor-resource-alternatives > summary { color: var(--muted); cursor: pointer; padding: 8px 4px; }
+.monitor-resource-alternatives > div { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0; }
+.monitor-resource-download { font-size: 11px; padding: 7px; }
+.monitor-resource-help { margin: 2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .monitor-resource-upload { position: relative; overflow: hidden; cursor: pointer; }
 .monitor-resource-upload input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .monitor-resource-upload span {
@@ -696,6 +708,7 @@ footer { padding: 22px 6px 0; color: var(--muted); font-size: 13px; }
 .offline-export-job-status { border: 1px solid var(--line); border-radius: 999px; padding: 5px 9px; color: var(--muted); white-space: nowrap; font-size: 12px; }
 .offline-export-job[data-state="running"] .offline-export-job-status { color: var(--good); }
 .offline-export-job[data-state="paused"] .offline-export-job-status { color: var(--warn); }
+.offline-export-job .offline-job-storage-warning { color: var(--warn); }
 .offline-export-job-actions { display: flex; align-items: center; gap: 8px; }
 .offline-export-job-actions button { white-space: nowrap; }
 .offline-export-job p { margin: 7px 0 0; color: var(--muted); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
@@ -737,3 +750,33 @@ footer { padding: 22px 6px 0; color: var(--muted); font-size: 13px; }
   button, input, select, .button-link, .file-drop, .monitor-tree-node, .monitor-row, .offline-export-job, .offline-export-panel > summary::after { transition: none; }
   button:hover:not(:disabled), .button-link:hover, .file-drop:hover { transform: none; }
 }
+.offline-export-failure-time {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.offline-export-error-details { margin-top: 8px; }
+.offline-export-error-details > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.offline-export-error-details > pre {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+}
+#offline-export-clear-failed { flex-shrink: 0; }
+.offline-export-resources { grid-column: 2 / -1; min-width: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.offline-export-resources > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.offline-export-resources > button { margin-top: 10px; }
+.offline-resource-list { display: grid; gap: 8px; margin-top: 10px; }
+.offline-resource-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
+.offline-resource-row > div { min-width: 0; }
+.offline-resource-path { overflow-wrap: anywhere; font-size: 13px; }
+.offline-resource-row > button { flex-shrink: 0; }
+.offline-resource-failures { border-left: 2px solid var(--warn); padding-left: 10px; }
+.offline-resource-failures ul { max-height: 160px; overflow: auto; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+.offline-export-resources [data-tone="error"], .offline-resource-failures { color: #f4a5ad; }
+.offline-export-resources [data-tone="warn"] { color: var(--warn); }
+@media (max-width: 700px) { .offline-resource-row { flex-direction: column; align-items: stretch; } }

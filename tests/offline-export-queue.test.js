@@ -212,7 +212,7 @@ test('related-story batch fits alongside earlier pending work and the bounded qu
     const prior = q.submit(batch(1, 20));
     const related = q.submit(batch(21, 18));
     assert.equal(q.jobs.length, 38);
-    assert.equal(q.list().queueLimit, 50);
+    assert.equal(q.list().queueLimit, 500);
     q.start([...prior.ids, ...related.ids]);
     assert.equal(children.length, 1);
     assert.equal(q.jobs.filter(j => j.state === 'queued').length, 37);
@@ -221,12 +221,13 @@ test('related-story batch fits alongside earlier pending work and the bounded qu
     assert.equal(q.jobs.length, 50);
     assert.equal(q.submit([batch(21, 1)[0], batch(21, 1)[0]]).ids[0], related.ids[0]);
     assert.equal(q.jobs.length, 50);
-    assert.throws(() => q.submit([batch(1, 1)[0], batch(51, 1)[0]]), /50/);
-    assert.equal(q.jobs.length, 50);
+    for (let n = 51; n <= 500; n += 20) q.submit(batch(n, Math.min(20, 501 - n)));
+    assert.throws(() => q.submit([batch(1, 1)[0], batch(501, 1)[0]]), /500/);
+    assert.equal(q.jobs.length, 500);
     q.cancel(q.jobs[49].id);
-    q.submit(batch(51, 1));
-    assert.equal(q.jobs.length, 51);
-    assert.equal(q.jobs.filter(j => !['complete', 'failed', 'cancelled', 'interrupted'].includes(j.state)).length, 50);
+    q.submit(batch(501, 1));
+    assert.equal(q.jobs.length, 501);
+    assert.equal(q.jobs.filter(j => !['complete', 'failed', 'cancelled', 'interrupted'].includes(j.state)).length, 500);
     for (let n = 0; n < 38; n++) children[n].emit('close', 1);
 });
 
@@ -237,6 +238,18 @@ test('pending snapshots survive service restart and removal never starts a worke
     assert(restored.jobs.every(j => j.state === 'pending')); assert.equal(children.length, 0);
     restored.cancel(added.ids[0]); assert.equal(children.length, 0);
     assert.equal(restored.jobs[1].state, 'pending'); assert.equal(restored.list().manualStart, true);
+});
+
+test('112 failed exports stay visible, and retry only requeues the immutable original snapshot', t => {
+    const { queue: q, children } = fixture(t);
+    for (let first = 0; first < 112; first += 20)
+        q.submit(Array.from({ length: Math.min(20, 112 - first) }, (_, n) => item(String(490280001 + first + n))));
+    for (const job of q.jobs) { job.state = job.stage = 'failed'; job.error = 'HTTP 502'; q.persist(job); }
+    assert.equal(q.list().jobs.filter(job => job.retryable).length, 112);
+    const original = q.jobs[0], retry = q.retry(original.id), retried = q.get(retry.ids[0]);
+    assert.equal(retried.state, 'pending'); assert.equal(retried.fingerprint, original.fingerprint);
+    assert.equal(children.length, 0); assert.equal(q.list().jobs.filter(job => job.retryable).length, 111);
+    assert.equal(q.retry(original.id).ids[0], retried.id, 'duplicate retries cannot create duplicate work');
 });
 
 test('start validates atomically and runs only chosen jobs in explicit order', t => {

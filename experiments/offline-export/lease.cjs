@@ -50,6 +50,10 @@ function acquireExportGroup(root, kind = 'queue') {
         // A previous service can die before its children finish shutting down.
         // Do not overlap a new batch with those orphaned workers.
         for (const slot of [1, 2]) acquireLock(path.join(dir, `.offline-worker-${slot}.lock`))();
+        // Parked workers have released their execution slot, but still own
+        // live browser/encoder state. A new service must not overlap them.
+        for (const name of fs.readdirSync(dir).filter(name => /^\.offline-lifetime-[a-f0-9]{32}\.lock$/.test(name)))
+            acquireLock(path.join(dir, name))();
         return release;
     } catch (error) { release(); throw error; }
 }

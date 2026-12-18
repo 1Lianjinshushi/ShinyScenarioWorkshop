@@ -44,7 +44,7 @@ const sandbox = {
                     path: 'movies/idols/card/1040270990.mp4',
                 }] : [] })
                 : options.url.includes('/api/game-update-observation')
-                    ? JSON.stringify({ items: [{
+                    ? JSON.stringify({ newCount: 0, items: [{
                         eventType: 'produce_events', eventId: '200602001',
                         characterId: '006', cardType: 'Produce', cardId: '1040060140',
                         cardName: '', storyTitle: '',

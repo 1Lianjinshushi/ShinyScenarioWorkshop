@@ -39,6 +39,7 @@ test('paused export displays reason, flashes its popup, and only resumes after m
         globalThis: { crypto: { randomUUID: () => 'a'.repeat(32) } },
         location: { search: '?ids=' + jobId, href: 'http://127.0.0.1:8000/offline-progress.html' },
         URL, URLSearchParams, Set, AbortSignal, Number,
+        OfflinePreflightProgress: require('../scripts/OfflinePreflightProgress.js'),
         setTimeout: () => {},
         fetch: async (url, options) => {
             calls.push({ url, payload: options.body && JSON.parse(options.body) });

@@ -374,6 +374,24 @@ assert.strictEqual(monitor.cardImplementationStatus({ ...rinze, staticCardVerifi
 assert.strictEqual(monitor.cardImplementationStatus(rinze, release), 'pending', 'passing release time does not verify a file');
 assert.strictEqual(monitor.cardImplementationStatus({ ...rinze, staticCardVerification: 'verified' }, release), 'available');
 assert.strictEqual(monitor.cardImplementationStatus({ staticCardStatus: 'available', pageImplementationStatus: 'available', staticCardSyncStatus: 'synced' }), 'pending', 'legacy green flags cannot bypass byte verification');
+assert.strictEqual(monitor.cardImplementationStatus({ ...rinze, officialScenarioConfirmed: false, staticCardVerification: 'verified' }, release), 'pending', 'a directory candidate is not an official scenario even if an image exists');
+const now = Date.parse('2026-11-18T11:00:00Z');
+const recent = '2026-11-18T10:59:30Z', stale = '2026-11-18T10:39:59Z';
+const health = (data, requestedAt) => monitor.monitorCheckStatus(data, now, requestedAt);
+assert.equal(health({ lastObservedAt: recent }).official, 'unconfirmed', 'metadata-only receipts are not full scans');
+assert.equal(health({ listenerStatus: { stage: 'inventory-waiting', reportedAt: recent } }).official, 'waiting');
+assert.equal(health({ lastFullObservationAt: recent, listenerStatus: { stage: 'inventory-waiting', reportedAt: stale } }).official, 'fresh');
+assert.equal(health({ lastFullObservationAt: stale, lastObservedAt: recent }).official, 'stale');
+assert.equal(health({ lastFullObservationAt: recent }).official, 'fresh');
+assert.equal(health({ lastFullObservationAt: recent }, now - 5000).official, 'waiting', 'an old success cannot acknowledge a new click');
+assert.equal(health({ lastFullObservationAt: recent, listenerStatus: { stage: 'local-http-error', reportedAt: new Date(now).toISOString() } }).official, 'failed');
+assert.equal(health({ lastFullObservationAt: recent, listenerStatus: { stage: 'scan-error', reportedAt: stale } }).official, 'fresh', 'a newer full receipt supersedes an earlier failure');
+assert.equal(health({ enrichmentStatus: { state: 'complete', errors: ['one detail failed'] } }).catalog, 'partial');
+assert.equal(health({ enrichmentStatus: { state: 'error', reportedAt: stale } }).catalogStale, true);
+for (const [origin, port] of [
+    ['http://127.0.0.1:8010/app.html', '8010'], ['http://localhost:8000', '8000'], ['http://localhost/', '80'],
+    ['https://127.0.0.1:8010', ''], ['http://localhost.example:8000', ''], ['http://192.0.2.1:8010', ''], ['file:///app.html', ''],
+]) assert.equal(monitor.localWorkshopPort(new URL(origin)), port);
 assert.strictEqual(
     monitor.displayLine(Object.assign({}, entries.find(item => item.eventId === '300502501'), metadata[0])),
     '田中摩美美 - 【テストカード】田中摩美々 - 300502501 - 01.テスト',

@@ -137,10 +137,14 @@ class SelectList extends PIXI.utils.EventEmitter {
     }
 
     _onSelectItem(selected, text, nextLabel, metadata) {
-        if (!this._active || this._selecting) return;
+        if (!this._active || this._selecting || !this._items.includes(selected)) return;
+        // reset() replaces the list. A confirmation tween can resolve much
+        // later, even when a second visit is already confirming the same option.
+        const items = this._items;
         this._selecting = true;
         if (this._sound) this._sound.playSeUrl(SELECT_ANSWER_SE_KEY);
         this.emit('selectStart');
+        if (this._items !== items) return;
         this._items.forEach(item => { item.interactive = false; });
         this._stopFloatAnimation();
         TweenMax.to(this._baseLayer, 0.16, { alpha: 0 });
@@ -148,6 +152,7 @@ class SelectList extends PIXI.utils.EventEmitter {
             ? this._animateSelected(item)
             : this._animateUnselected(item)
         )).then(() => {
+            if (this._items !== items || !this._selecting) return;
             this._itemsContainer.removeChildren();
             this._items   = [];
             this._frameIdx = 1;

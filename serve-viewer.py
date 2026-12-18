@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -22,7 +23,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
 
 from obs_export import ObsExportManager
-from offline_export_bridge import relay as offline_export_relay, progress_taskbar_attention
+from offline_export_bridge import relay as offline_export_relay, progress_taskbar_attention, import_task_resource, viewer_path
 from workshop_server import (
     SERVICE_ID, WorkshopHTTPServer, probe_existing_viewer,
     separate_slow_requests, workspace_id,
@@ -71,6 +72,8 @@ SAFE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 ALLOWED_ASSET_ROOTS = {"images", "json", "movies", "particles", "sounds", "spine"}
 # LOCAL_MONITOR_BEGIN
 MAX_MONITOR_ENTRIES = 20000
+MAX_CATALOG_CARDS = 24
+MAX_CATALOG_EVENTS_PER_CARD = 32
 MONITOR_STATE_VERSION = 7
 # The original 0.4 listener established its first baseline after the 2026-08-07
 # preload had already landed, so those rows could not be distinguished from the
@@ -417,6 +420,7 @@ def empty_monitor_state() -> dict[str, object]:
         "initialized": False,
         "initializedAt": "",
         "lastObservedAt": "",
+        "lastFullObservationAt": "",
         "assetVersion": "",
         "entries": {},
         "metadata": {},
@@ -582,7 +586,8 @@ def known_scenario_types(event_id: object) -> list[str]:
     result = {
         str(row.get("eventType") or "").strip()
         for row in (read_monitor_state().get("entries") or {}).values()
-        if isinstance(row, dict) and str(row.get("eventId") or "").strip() == safe_id
+        if isinstance(row, dict) and row.get("officialScenarioConfirmed") is not False
+        and str(row.get("eventId") or "").strip() == safe_id
     }
     return sorted(item for item in result if item)
 
@@ -637,6 +642,62 @@ def validate_monitor_card_resource(value: object) -> dict[str, str]:
         if text:
             row[key] = text
     return row
+
+
+def observed_card_art_keys(rows, *, legacy=False) -> set[str]:
+    """Only the inventory's own exact listed paths, never metadata's expected paths."""
+    result = set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("implementationSource") != "official-game-asset-map"
+                or (legacy and not row.get("lastSeenAt"))):
+            continue
+        card_type, card_id = row.get("cardType"), str(row.get("cardId") or "")
+        if card_type not in ("Produce", "Support") or not re.fullmatch(r"[0-9]{10}", card_id):
+            continue
+        parts = [("staticCard", "produce-still" if card_type == "Produce" else "support-still")]
+        if card_type == "Produce":
+            parts.append(("dynamicCard", "produce-movie"))
+        for prefix, kind in parts:
+            expected, _, _ = official_card_resource_definition(kind, card_id)
+            if legacy and row.get(prefix + "Source") in ("local-import", "community-mirror"):
+                # Legacy cache sync could populate an expected path even though
+                # only the other kind on this card had actually been listed.
+                continue
+            # Legacy service promotes a local, validated file from listed to
+            # available. This is evidence only alongside its observed inventory path.
+            if (row.get(prefix + "Status") in (("listed", "available") if legacy else ("listed",))
+                    and row.get(prefix + "Path") == expected):
+                result.add(f"{kind}/{card_id}")
+    return result
+
+
+def record_card_art_inventory(state, rows, receipt_id, observed_at, asset_version):
+    if receipt_id and (not isinstance(receipt_id, str) or not re.fullmatch(r"[0-9a-f]{32}", receipt_id)):
+        raise ValueError("invalid inventoryReceiptId")
+    current = observed_card_art_keys(rows)
+    cache = state.get("cardResourceReceiptCache") or []
+    if receipt_id:
+        digest = hashlib.sha256((asset_version + "\n" + "\n".join(sorted(current))).encode("utf-8")).hexdigest()
+        for receipt in cache:
+            if receipt.get("id") == receipt_id:
+                if receipt.get("digest") != digest:
+                    raise ValueError("inventoryReceiptId reused for a different resource inventory")
+                return receipt["keys"], receipt
+    previous = state.get("cardResourceHistoryKeys")
+    if isinstance(previous, list):
+        seen = set(previous)
+        has_baseline = True
+    else:
+        seen = observed_card_art_keys(state["cardResources"].values(), legacy=True)
+        has_baseline = bool(seen) and bool(state.get("initialized"))
+    new_keys = sorted(current - seen) if has_baseline else []
+    if current:
+        state["cardResourceHistoryKeys"] = sorted(seen | current)
+    if new_keys:
+        state["lastCardResourceDiscovery"] = {"observedAt": observed_at, "keys": new_keys}
+    if receipt_id:
+        state["cardResourceReceiptCache"] = [*cache[-15:], {"id": receipt_id, "digest": digest, "keys": new_keys}]
+    return new_keys, None
 
 
 def monitor_scenario_card_group(row: dict[str, object]) -> str:
@@ -818,10 +879,10 @@ def monitor_card_release_fields(row: dict[str, object]) -> dict[str, str]:
     return {'cardReleaseAt': release_at, 'pageImplementationStatus': status}
 
 
-def enqueue_recent_monitor_stills(state: dict[str, object], new_keys: list[str], now: str) -> int:
+def enqueue_recent_monitor_stills(state: dict[str, object], new_keys: list[str], now: str, *, listed_now=()) -> int:
     candidates = set(new_keys)
     for row in state["entries"].values():
-        if not row.get("cardId") or not row.get("updateDetectedAt"):
+        if row.get("officialScenarioConfirmed") is False or not row.get("cardId") or not row.get("updateDetectedAt"):
             continue
         try:
             age = time.time() - datetime.fromisoformat(str(row["updateDetectedAt"]).replace("Z", "+00:00")).timestamp()
@@ -839,7 +900,8 @@ def enqueue_recent_monitor_stills(state: dict[str, object], new_keys: list[str],
     resources = state["cardResources"]
     requests = state.setdefault("resourceRequests", {})
     enqueued = 0
-    for key in sorted(candidates, key=lambda key: str(resources.get(key, {}).get("firstSeenAt", "")), reverse=True):
+    candidates.update(listed_now)
+    for key in sorted(candidates, key=lambda key: (key in listed_now, str(resources.get(key, {}).get("firstSeenAt", "")), key), reverse=True):
         row = resources.get(key, {})
         if not re.fullmatch(r"\d{10}", str(row.get('cardId') or '')) or row.get('cardType') not in {'Produce', 'Support'}:
             continue
@@ -899,6 +961,8 @@ def monitor_public_state(state: dict[str, object], limit: int = MAX_MONITOR_ENTR
         "initialized": bool(state.get("initialized")),
         "initializedAt": state.get("initializedAt") or "",
         "lastObservedAt": state.get("lastObservedAt") or "",
+        "lastFullObservationAt": state.get("lastFullObservationAt") or "",
+        "lastCardResourceDiscovery": state.get("lastCardResourceDiscovery") or {"observedAt": "", "keys": []},
         "assetVersion": state.get("assetVersion") or "",
         "totalCount": len(entries),
         "unreadCount": unread_count,
@@ -906,13 +970,14 @@ def monitor_public_state(state: dict[str, object], limit: int = MAX_MONITOR_ENTR
         "listenerStatus": state.get("listenerStatus") or {},
         "lastEnrichmentAt": state.get("lastEnrichmentAt") or "",
         "enrichmentStatus": state.get("enrichmentStatus") or {},
+        "enrichmentRunning": MONITOR_ENRICHMENT_RUNNING,
     }
 
 
 def update_game_monitor_status(payload: dict[str, object]) -> dict[str, object]:
     allowed_stages = {
         "script-started", "webpack-captured", "webpack-missed", "asset-map-found",
-        "asset-map-missing", "empty-asset-map", "scan-error", "baseline-sent",
+        "inventory-waiting", "asset-map-missing", "empty-asset-map", "scan-error", "baseline-sent",
         "local-http-error",
     }
     stage = str(payload.get("stage") or "").strip()
@@ -1018,6 +1083,39 @@ def merge_monitor_entry(
     }, False
 
 
+def monitor_observation_reply(state, compact, delta):
+    if not compact:
+        return {**monitor_public_state(state), **delta}
+    entries = state["entries"]
+    pending = sum(1 for row in entries.values() if row.get("officialScenarioConfirmed") is not False
+                  and row.get("eventType") == "produce_events"
+                  and re.fullmatch(r"[23]\d{8}", str(row.get("eventId") or "")) and row.get("updateDetectedAt")
+                  and (not row.get("cardName") or not row.get("storyTitle") or row.get("staticCardStatus") != "available"
+                       or row.get("cardType") == "Produce" and row.get("dynamicCardStatus") not in {"available", "not-applicable"}))
+    return {"totalCount": len(entries), "pendingImplementationCount": pending, **delta}
+
+
+def save_observed_official_titles(raw_metadata):
+    captured_cards, captured_stories = monitor_card_metadata_snapshot({
+        str(index): validate_monitor_row(value)
+        for index, value in enumerate(raw_metadata)
+    })
+    if captured_stories:
+        store_scenario_metadata(captured_stories)
+    representative_by_card_id = {
+        str(row.get("cardId") or ""): str(row.get("eventId") or "")
+        for row in captured_stories
+        if str(row.get("cardId") or "") and str(row.get("eventId") or "")
+    }
+    for card in captured_cards.values():
+        representative = representative_by_card_id.get(str(card.get("cardId") or ""), "")
+        if representative:
+            persist_card_library_metadata(
+                representative, card.get("rawCardName", ""), card.get("cardId", ""),
+                str(card.get("source") or "official-game-api"),
+            )
+
+
 def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
     raw_entries = payload.get("entries")
     raw_metadata = payload.get("metadata") or []
@@ -1026,12 +1124,22 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
         raise ValueError("entries, metadata and resources must be arrays")
     if any(len(rows) > MAX_MONITOR_ENTRIES for rows in (raw_entries, raw_metadata, raw_resources)):
         raise ValueError("monitor observation is too large")
+    if payload.get("metadataOnly"):
+        raw_resources = []  # A title/metadata receipt cannot establish inventory evidence.
 
     observed_at = utc_now()
     with MONITOR_STATE_LOCK:
         state = read_monitor_state()
         was_initialized = bool(state.get("initialized"))
         official_inventory_complete = bool(raw_resources)
+        observed_resources = [validate_monitor_card_resource(value) for value in raw_resources]
+        receipt_id = "" if payload.get("metadataOnly") else payload.get("inventoryReceiptId") or ""
+        new_card_art_keys, replay = (([], None) if payload.get("metadataOnly") else record_card_art_inventory(
+            state, observed_resources, receipt_id, observed_at, str(payload.get("assetVersion") or "")[:100]))
+        if replay is not None:
+            return monitor_observation_reply(state, payload.get("compactResponse"), {
+                **replay["ack"], "newCardResourceKeys": new_card_art_keys, "inventoryReceiptId": receipt_id,
+            })
         library_metadata = read_library_group_metadata()
         library_cards = library_metadata.get("cards") if isinstance(library_metadata, dict) else {}
         if not isinstance(library_cards, dict):
@@ -1041,8 +1149,7 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
         card_resources = state.setdefault("cardResources", {})
 
         new_resource_keys: list[str] = []
-        for value in raw_resources:
-            resource = validate_monitor_card_resource(value)
+        for resource in observed_resources:
             old = card_resources.get(resource["key"])
             if not isinstance(old, dict):
                 old = {}
@@ -1088,17 +1195,33 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
             combined = monitor_resource_fields(
                 state, {**row, **metadata.get(key, {})}, official_inventory_complete
             )
+            old = entries.get(key)
+            if old and old.get("officialScenarioConfirmed") is False:
+                if payload.get("metadataOnly"):
+                    continue
+                # Only an actual inventory row confirms this *story*. Seeing a
+                # card name, a different episode, or even its image does not.
+                combined.update(officialScenarioConfirmed=True, officialScenarioConfirmedAt=observed_at,
+                                scenarioStatus="available", updateKind="scenario",
+                                implementationChanges="页游清单确认剧情 JSON")
+                combined.update(firstSeenAt=old["firstSeenAt"], lastSeenAt=observed_at,
+                                updateDetectedAt=observed_at, unread=True)
+                entries[key] = combined
+                new_keys.append(key)
+                continue
             merged, changed = merge_monitor_entry(
                 entries.get(key), combined, observed_at, was_initialized, official_inventory_complete
             )
             entries[key] = merged
-            if merged.get("updateKind") == "scenario" and merged.get("updateDetectedAt") == observed_at:
+            if old is None and merged.get("updateKind") == "scenario":
                 new_keys.append(key)
             elif changed:
                 changed_keys.append(key)
 
         for key, extra in metadata.items():
             if key not in entries:
+                continue
+            if entries[key].get("officialScenarioConfirmed") is False:
                 continue
             merged, changed = merge_monitor_entry(
                 entries[key],
@@ -1111,50 +1234,35 @@ def observe_game_updates(payload: dict[str, object]) -> dict[str, object]:
             if changed and key not in changed_keys:
                 changed_keys.append(key)
 
-        if not was_initialized:
+        full_observation = bool(raw_entries) and not payload.get("metadataOnly")
+        if full_observation:
+            state["lastFullObservationAt"] = observed_at
+        baseline_observation = full_observation or (bool(raw_resources) and not payload.get("metadataOnly"))
+        if not was_initialized and baseline_observation:
             state["initialized"] = True
             state["initializedAt"] = observed_at
         state["lastObservedAt"] = observed_at
-        state["assetVersion"] = str(payload.get("assetVersion") or "")[:100]
-        automatic_static_requests = enqueue_recent_monitor_stills(state, new_resource_keys, observed_at)
+        if payload.get("assetVersion"):
+            state["assetVersion"] = str(payload["assetVersion"])[:100]
+        new_stills = {("Produce/" if key.startswith("produce-") else "Support/") + key.split("/")[1]
+                      for key in new_card_art_keys if "-still/" in key}
+        automatic_static_requests = enqueue_recent_monitor_stills(state, new_resource_keys, observed_at, listed_now=new_stills)
+        delta = {
+            "baselineCreated": not was_initialized and bool(baseline_observation),
+            "newCount": len(new_keys), "newKeys": new_keys,
+            "implementationChangeCount": len(changed_keys), "implementationChangeKeys": changed_keys,
+            "resourceCorrelationCount": len(correlations), "resourceCorrelationGroups": sorted(correlations),
+            "automaticStaticRequests": automatic_static_requests,
+        }
+        if receipt_id:
+            state["cardResourceReceiptCache"][-1]["ack"] = delta
+        # Do not seal the receipt until all title artifacts are durable. If
+        # this fails the same snapshot can be resubmitted without losing its delta.
+        if raw_metadata:
+            save_observed_official_titles(raw_metadata)
         write_monitor_state(state)
-    # Official card names used to remain only in the listener state. Persist
-    # them here so the library, CSV naming and future sessions share one cache.
-    captured_cards, captured_stories = monitor_card_metadata_snapshot({
-        str(index): validate_monitor_row(value)
-        for index, value in enumerate(raw_metadata)
-    })
-    if captured_stories:
-        store_scenario_metadata(captured_stories)
-    representative_by_card_id = {
-        str(row.get("cardId") or ""): str(row.get("eventId") or "")
-        for row in captured_stories
-        if str(row.get("cardId") or "") and str(row.get("eventId") or "")
-    }
-    for card in captured_cards.values():
-        representative = representative_by_card_id.get(str(card.get("cardId") or ""), "")
-        if representative:
-            persist_card_library_metadata(
-                representative, card.get("rawCardName", ""), card.get("cardId", ""),
-                str(card.get("source") or "official-game-api"),
-            )
-    if payload.get("compactResponse"):
-        pending = sum(1 for row in entries.values() if row.get("eventType") == "produce_events"
-                      and re.fullmatch(r"[23]\d{8}", str(row.get("eventId") or "")) and row.get("updateDetectedAt")
-                      and (not row.get("cardName") or not row.get("storyTitle") or row.get("staticCardStatus") != "available"
-                           or row.get("cardType") == "Produce" and row.get("dynamicCardStatus") not in {"available", "not-applicable"}))
-        public = {"totalCount": len(entries), "pendingImplementationCount": pending}
-    else:
-        public = monitor_public_state(state)
-    public.update({
-        "baselineCreated": not was_initialized,
-        "newCount": len(new_keys),
-        "newKeys": new_keys,
-        "implementationChangeCount": len(changed_keys),
-        "implementationChangeKeys": changed_keys,
-        "resourceCorrelationCount": len(correlations),
-        "resourceCorrelationGroups": sorted(correlations),
-        "automaticStaticRequests": automatic_static_requests,
+    public = monitor_observation_reply(state, payload.get("compactResponse"), {
+        **delta, "newCardResourceKeys": new_card_art_keys, "inventoryReceiptId": receipt_id,
     })
     # The shared official queue owns media sync; do not also launch a mirror
     # download worker for the same cards.
@@ -1204,9 +1312,9 @@ def validated_asset_path(value: str) -> Path:
         raise ValueError("Unsupported asset path")
     if any(part in {"", ".", ".."} for part in pure.parts):
         raise ValueError("Unsafe asset path")
-    destination = (ASSET_ROOT / Path(*pure.parts)).resolve()
-    destination.relative_to(ASSET_ROOT.resolve())
-    return destination
+    if any(':' in part for part in pure.parts):
+        raise ValueError("Unsafe asset path")
+    return viewer_path(PROJECT_ROOT, ASSET_ROOT / Path(*pure.parts))
 
 
 def read_speaker_rows() -> list[dict[str, str]]:
@@ -2108,29 +2216,38 @@ def datasite_recent_card_rows(card: dict[str, object]) -> list[dict[str, str]]:
         return []
     card_uuid = str(card.get("cardUuid") or "").strip()
     card_id = str(card.get("enzaId") or "").strip()
-    if not card_uuid or not card_id:
-        return []
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", card_uuid) or not re.fullmatch(r"[0-9]{10}", card_id):
+        raise ValueError("公开更新列表中的卡片标识无效")
     endpoint = "pCardInfo" if produce else "sCardInfo"
     event_field = "cardIdolEvents" if produce else "cardSupportEvents"
     detail = request_public_json(
-        f"{DATASITE_API_ROOT}/info/{endpoint}?cardId={quote(card_uuid, safe='')}"
+        f"{DATASITE_API_ROOT}/info/{endpoint}?cardId={quote(card_uuid, safe='')}",
+        max_bytes=2 * 1024 * 1024,
     )
-    if not isinstance(detail, dict):
-        return []
+    if (not isinstance(detail, dict) or str(detail.get("enzaId") or "") != card_id
+            or str(detail.get("cardUuid") or card_uuid) != card_uuid
+            or str(detail.get("cardType") or card_type) != card_type):
+        raise ValueError("公开卡片详情与更新列表的卡片身份不一致")
     raw_events = detail.get(event_field)
     if not isinstance(raw_events, list):
-        return []
+        raise ValueError("公开卡片详情缺少剧情列表")
+    if len(raw_events) > MAX_CATALOG_EVENTS_PER_CARD:
+        raise ValueError("公开卡片详情的剧情数超出上限")
     raw_card_name = str(detail.get("cardName") or card.get("cardName") or "").strip()
     character_id = str(card.get("idolId") or "").zfill(3)
     character_name = CHARACTER_ARCHIVE_INFO.get(character_id, (f"角色{character_id}", "", ()))[0]
     rows: list[dict[str, str]] = []
+    seen: set[str] = set()
     for item in raw_events:
         if not isinstance(item, dict):
             continue
         event_id = str(item.get("eventId") or "").strip()
         story_title = str(item.get("eventTitle") or item.get("eventName") or "").strip()
-        if not re.fullmatch(r"[23]\d{8}", event_id):
+        if (not re.fullmatch(r"[23][0-9]{8}", event_id) or event_id in seen
+                or event_id[0] != ("2" if produce else "3") or event_id[1:4] != character_id
+                or str(item.get("enzaId") or card_id) != card_id):
             continue
+        seen.add(event_id)
         row = {
             "eventType": "produce_events",
             "eventId": event_id,
@@ -2144,11 +2261,13 @@ def datasite_recent_card_rows(card: dict[str, object]) -> list[dict[str, str]]:
             "cardNameStatus": "available" if raw_card_name else "pending",
             "storyTitleStatus": "available" if story_title else "pending",
             "metadataSource": "shinycolors.moe",
-            "implementationSource": "shinycolors.moe",
+            "catalogReleaseDate": str(card.get("releaseDate") or "")[:10],
         }
         if story_title:
             row["storyTitle"] = story_title
         rows.append(row)
+    if raw_events and not rows:
+        raise ValueError("公开卡片详情未提供可核对的剧情 ID")
     return rows
 
 
@@ -2237,48 +2356,77 @@ def apply_monitor_datasite_enrichment(rows: list[dict[str, str]], status: dict[s
         state = read_monitor_state()
         entries = state.setdefault("entries", {})
         metadata = state.setdefault("metadata", {})
+        new_candidates = 0
         for value in rows:
             row = validate_monitor_row(value)
             key = row["key"]
             old_metadata = metadata.get(key, {})
-            if old_metadata.get("metadataSource") == "official-game-api":
+            old_entry = entries.get(key, {})
+            official = next((data for data in (old_metadata, old_entry)
+                             if data.get("metadataSource") == "official-game-api"), None)
+            if official:
                 for name in (
                     "cardName", "storyTitle", "cardId", "cardType", "cardRarity",
                     "characterId", "characterName", "characterNameJp",
                 ):
-                    if str(old_metadata.get(name) or "").strip():
-                        row[name] = old_metadata[name]
+                    if str(official.get(name) or "").strip():
+                        row[name] = official[name]
                 row["metadataSource"] = "official-game-api"
-            metadata[key] = monitor_resource_fields(
-                state, {**old_metadata, **row, "updatedAt": observed_at}
-            )
+            # Store labels only. Never import third-party implementation/path
+            # flags from older enrichment state over an official observation.
+            metadata[key] = {**old_metadata, **row, "updatedAt": observed_at}
             if key not in entries:
+                release_date = str(value.get("catalogReleaseDate") or "")
+                try:
+                    age_days = (datetime.fromisoformat(observed_at).date()
+                                - datetime.strptime(release_date, "%Y-%m-%d").date()).days
+                except ValueError:
+                    continue
+                # An old card edited recently is not a new release. Missing
+                # dates may enrich known rows, but cannot establish recency.
+                if (not -30 <= age_days <= 30 or not row.get("cardId")
+                        or row.get("metadataSource") not in {"shinycolors.moe", "official-game-api"}):
+                    continue
+                entries[key] = {
+                    **row, "discoverySource": "shinycolors.moe", "catalogReleaseDate": release_date,
+                    "officialScenarioConfirmed": False, "scenarioStatus": "unconfirmed",
+                    "pageImplementationStatus": "pending", "firstSeenAt": observed_at,
+                    "updateDetectedAt": observed_at, "unread": True, "updateKind": "catalog-candidate",
+                    "implementationChanges": "公开卡表候选，待页游确认",
+                }
+                new_candidates += 1
                 continue
-            # DataSite only enriches identities, titles and mirror resources.
-            # It must never decide that a scenario is a new page-game update.
-            # Preserve the official scenario/preload timestamp and unread state
-            # while allowing exact event metadata to fill the existing row.
-            tracking = {
-                name: entries[key].get(name)
-                for name in (
-                    "firstSeenAt", "lastSeenAt", "unread", "updateDetectedAt",
-                    "updateKind", "implementationChanges", "implementationAuditAt",
-                )
-                if name in entries[key]
-            }
-            entries[key] = {**entries[key], **metadata[key], **tracking}
+            # Updating labels never moves an existing log date or unread flag.
+            entries[key] = {**old_entry, **row}
         state["lastEnrichmentAt"] = observed_at
-        state["enrichmentStatus"] = status
+        state["enrichmentStatus"] = {**status, "newCandidates": new_candidates}
         write_monitor_state(state)
 
 
 def monitor_datasite_enrichment_worker() -> None:
     global MONITOR_ENRICHMENT_RUNNING
     try:
-        recent = request_public_json(f"{DATASITE_API_ROOT}/info/recentUpdate")
-        cards = [card for card in recent if isinstance(card, dict)] if isinstance(recent, list) else []
-        rows: list[dict[str, str]] = []
+        recent = request_public_json(f"{DATASITE_API_ROOT}/info/recentUpdate", max_bytes=512 * 1024)
+        if not isinstance(recent, list):
+            raise ValueError("公开更新列表不是预期的列表")
+        cards = []
+        seen_cards: set[str] = set()
         errors: list[str] = []
+        for card in recent:
+            if not isinstance(card, dict) or not str(card.get("cardType") or "").startswith(("P_", "S_")):
+                continue
+            card_uuid = str(card.get("cardUuid") or "")
+            if not card_uuid or card_uuid in seen_cards:
+                continue
+            seen_cards.add(card_uuid)
+            if len(cards) < MAX_CATALOG_CARDS:
+                cards.append(card)
+        if not cards:
+            raise ValueError("公开更新列表为空或没有可核对的卡片")
+        if len(seen_cards) > len(cards):
+            errors.append(f"本次只核对前 {len(cards)} 张，另有 {len(seen_cards) - len(cards)} 张未核对")
+        rows: list[dict[str, str]] = []
+        successes = 0
 
         def fetch_one(card: dict[str, object]) -> list[dict[str, str]]:
             # The periodic monitor is metadata-only. Card images and movies can
@@ -2291,17 +2439,31 @@ def monitor_datasite_enrichment_worker() -> None:
             for future in as_completed(futures):
                 try:
                     rows.extend(future.result())
+                    successes += 1
                 except Exception as error:
                     errors.append(str(error)[:300])
+        # Never pick an identity by network-completion order if inconsistent
+        # details list a single event under different cards.
+        unique_rows = {}
+        conflicts = set()
+        for row in rows:
+            event_id = row["eventId"]
+            if event_id in unique_rows and unique_rows[event_id]["cardId"] != row["cardId"]:
+                conflicts.add(event_id)
+            unique_rows[event_id] = row
+        if conflicts:
+            errors.append("公开详情的剧情与卡片关联存在冲突")
+        rows = [row for key, row in sorted(unique_rows.items()) if key not in conflicts]
         if rows:
             store_scenario_metadata([{**row, "source": "shinycolors.moe"} for row in rows])
-            for row in rows:
+            for row in {row["eventId"][:7]: row for row in rows}.values():
                 persist_card_library_metadata(
                     row.get("eventId", ""), row.get("cardName", ""),
                     row.get("cardId", ""), "shinycolors.moe/card-event-id",
                 )
         apply_monitor_datasite_enrichment(rows, {
-            "state": "complete",
+            "state": ("partial" if successes else "error") if errors else "complete",
+            "message": "未能核对公开卡片详情" if errors and not successes else "",
             "checkedCards": len(cards),
             "updatedStories": len(rows),
             "errors": errors[:10],
@@ -2324,19 +2486,24 @@ def maybe_start_monitor_enrichment(force: bool = False) -> bool:
     # real network poll against that isolated state.
     if MONITOR_STATE.parent.resolve() != MONITOR_ROOT.resolve():
         return False
-    state = read_monitor_state()
-    last_text = str(state.get("lastEnrichmentAt") or "")
-    try:
-        last_time = datetime.fromisoformat(last_text.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        last_time = 0
-    if not force and time.time() - last_time < 10 * 60:
-        return False
+    if not force:
+        last_text = str(read_monitor_state().get("lastEnrichmentAt") or "")
+        try:
+            last_time = datetime.fromisoformat(last_text.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            last_time = 0
+        if time.time() - last_time < 10 * 60:
+            return False
     with MONITOR_ENRICHMENT_LOCK:
         if MONITOR_ENRICHMENT_RUNNING:
             return False
         MONITOR_ENRICHMENT_RUNNING = True
-    Thread(target=monitor_datasite_enrichment_worker, daemon=True).start()
+    try:
+        Thread(target=monitor_datasite_enrichment_worker, daemon=True).start()
+    except RuntimeError:
+        with MONITOR_ENRICHMENT_LOCK:
+            MONITOR_ENRICHMENT_RUNNING = False
+        raise
     return True
 
 
@@ -2757,6 +2924,8 @@ def scenario_group_summary(payload: dict[str, object]) -> dict[str, str]:
 
 def official_card_resource_definition(kind: str, raw_id: object) -> tuple[str, str, int]:
     card_id = validate_key(raw_id, "card id")
+    if not re.fullmatch(r"[0-9]{10}", card_id):
+        raise ValueError("Invalid card ID")
     definitions = {
         "produce-still": (f"images/content/idols/card/{card_id}.jpg", "image/", MAX_EXTERNAL_CARD_SIZE),
         "support-still": (f"images/content/support_idols/card/{card_id}.jpg", "image/", MAX_EXTERNAL_CARD_SIZE),
@@ -2774,64 +2943,163 @@ def monitor_listener_active(state: dict[str, object], within_seconds: int = 20 *
         observed = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return False
-    return time.time() - observed <= within_seconds
+    return 0 <= time.time() - observed <= within_seconds
+
+
+def public_official_resource_attempt(value: dict[str, object]) -> dict[str, object]:
+    """Expose diagnostics, never raw error strings or authenticated CDN URLs."""
+    phase = value.get('phase') if value.get('phase') in {'resolve', 'download', 'import', 'complete'} else ''
+    result = value.get('result') if value.get('result') in {'ready', 'retry'} else ''
+    code = str(value.get('errorCode') or '')
+    code = code if re.fullmatch(r'[a-z-]{0,48}', code) else ''
+    reasons = {
+        'html-response': '官方地址返回 HTML 页面，并非图片或视频',
+        'hash-not-ready': '等待页游进入已登录页面',
+        'hash-client-missing': '页游原生资源索引队列尚未就绪',
+        'hash-response-invalid': '全局资源 hash 索引结构无效',
+        'hash-request-failed': '全局资源 hash 请求失败',
+        'hash-timeout': '全局资源 hash 请求仍在等待，不叠加请求',
+        'hash-missing': '索引尚无本卡 hash，等待页游资源更新',
+    }
+    reason = ('已下载并通过本地校验' if result == 'ready' else reasons.get(code) or
+              {'resolve': '资源地址解析尚未就绪', 'import': '本地导入或文件校验失败'}.get(
+                  phase, '官方下载未成功，等待重试'))
+    public = dict(phase=phase, result=result, errorCode=code, reason=reason)
+    for key in ('attemptedAt', 'nextRetryAt'):
+        date = str(value.get(key) or '')
+        try:
+            public[key] = datetime.fromisoformat(date.replace('Z', '+00:00')).isoformat()
+        except ValueError:
+            public[key] = ''
+    try:
+        status = int(value.get('httpStatus') or 0)
+    except (ValueError, TypeError):
+        status = 0
+    public['httpStatus'] = status if 0 <= status <= 599 else 0
+    return public
+
+
+def sync_completed_card_resource(state: dict[str, object], kind: str, card_id: str,
+                                 relative: str, source: str = '') -> None:
+    """Caller validates bytes first. Local completion is not mirror availability."""
+    saved, key = f'assets/{relative}', f'{kind}/{card_id}'
+    value = state.setdefault('resourceRequests', {}).setdefault(key, {
+        'key': key, 'kind': kind, 'cardId': card_id, 'path': relative, 'requestedAt': '',
+    })
+    value.update(status='ready', saved=saved)
+    value.setdefault('completedAt', utc_now())
+    if source:
+        value['source'] = source
+    prefix = 'dynamicCard' if 'movie' in kind else 'staticCard'
+    card_type = 'Support' if kind == 'support-still' else 'Produce'
+    resource = state.setdefault('cardResources', {}).setdefault(f'{card_type}/{card_id}', {
+        'key': f'{card_type}/{card_id}', 'cardId': card_id, 'cardType': card_type,
+    })
+    fields = {f'{prefix}Status': 'available', f'{prefix}SyncStatus': 'synced',
+              f'{prefix}Saved': saved, f'{prefix}Path': relative, f'{prefix}Verification': 'verified'}
+    if source:
+        fields[f'{prefix}Source'] = source
+    if source == 'community-mirror':
+        fields[f'{prefix}MirrorStatus'] = 'available'
+    for row in [resource, *(state.get('entries') or {}).values()]:
+        if (isinstance(row, dict) and row.get('officialScenarioConfirmed') is not False
+                and str(row.get('cardId') or '') == card_id):
+            row.update(fields)
+            row.update(monitor_card_release_fields(row))
+
+
+def sync_missing_card_resource(state: dict[str, object], kind: str, card_id: str) -> None:
+    prefix = 'dynamicCard' if 'movie' in kind else 'staticCard'
+    for row in [*(state.get('cardResources') or {}).values(), *(state.get('entries') or {}).values()]:
+        if (not isinstance(row, dict) or row.get('officialScenarioConfirmed') is False
+                or str(row.get('cardId') or '') != card_id):
+            continue
+        row[f'{prefix}SyncStatus'] = 'missing'
+        row[f'{prefix}Verification'] = 'unverified'
+        row.pop(f'{prefix}Saved', None)
+        if row.get(f'{prefix}Status') == 'available':
+            row[f'{prefix}Status'] = 'listed'
+        row.update(monitor_card_release_fields(row))
 
 
 def request_official_card_resource(kind: str, raw_id: object) -> dict[str, object]:
     card_id = validate_key(raw_id, "card id")
     relative, _, _ = official_card_resource_definition(kind, card_id)
     destination = validated_asset_path(relative)
-    if valid_card_resource_file(destination, 'movie' in kind):
-        complete_official_card_resource_request(kind, card_id, f'assets/{relative}')
-        return {"status": "ready", "saved": f"assets/{relative}", "listenerActive": True}
     requested_at = utc_now()
     with MONITOR_STATE_LOCK:
         state = read_monitor_state()
         requests = state.setdefault("resourceRequests", {})
         key = f"{kind}/{card_id}"
-        requests[key] = {
-            "key": key,
-            "kind": kind,
-            "cardId": card_id,
-            "path": relative,
-            "status": "pending",
-            "requestedAt": requested_at,
-        }
+        ready = valid_card_resource_file(destination, 'movie' in kind)
+        previous = requests.get(key)
+        deduplicated = isinstance(previous, dict) and previous.get('status') == 'pending' and not ready
+        if ready:
+            sync_completed_card_resource(state, kind, card_id, relative)
+        elif not deduplicated:
+            if isinstance(previous, dict) and previous.get('status') == 'ready':
+                sync_missing_card_resource(state, kind, card_id)
+            requests[key] = dict(key=key, kind=kind, cardId=card_id, path=relative,
+                                 status='pending', requestedAt=requested_at)
         active = monitor_listener_active(state)
-        write_monitor_state(state)
-    return {"status": "pending", "kind": kind, "cardId": card_id, "listenerActive": active}
+        if not deduplicated:
+            write_monitor_state(state)
+        request = requests[key]
+    return {"status": 'ready' if ready else 'pending', "kind": kind, "cardId": card_id,
+            "path": relative, "saved": f'assets/{relative}' if ready else '',
+            "requestedAt": request.get('requestedAt') or '',
+            "listenerActive": active, "deduplicated": deduplicated}
 
 
 def pending_official_card_resource_requests() -> dict[str, object]:
     changed = False
+    attempts = {f"{row.get('kind')}/{row.get('cardId')}": public_official_resource_attempt(row)
+                for row in official_resource_attempts()['items'] if isinstance(row, dict)}
     with MONITOR_STATE_LOCK:
         state = read_monitor_state()
         requests = state.setdefault("resourceRequests", {})
         pending: list[dict[str, str]] = []
+        public_requests: list[dict[str, object]] = []
         for key, value in list(requests.items()):
-            if not isinstance(value, dict) or str(value.get("status") or "") != "pending":
+            if not isinstance(value, dict):
                 continue
-            relative = str(value.get("path") or "")
             try:
+                kind, card_id = str(value.get('kind') or ''), str(value.get('cardId') or '')
+                relative, _, _ = official_card_resource_definition(kind, card_id)
+                if key != f'{kind}/{card_id}':
+                    raise ValueError('Invalid request key')
                 destination = validated_asset_path(relative)
             except ValueError:
                 requests.pop(key, None)
                 changed = True
                 continue
-            if valid_card_resource_file(destination, 'movie' in str(value.get('kind') or '')):
-                value["status"] = "ready"
-                value["completedAt"] = utc_now()
+            ready = valid_card_resource_file(destination, 'movie' in kind)
+            prefix = 'dynamicCard' if 'movie' in kind else 'staticCard'
+            resource = (state.get('cardResources') or {}).get(
+                f"{'Support' if kind == 'support-still' else 'Produce'}/{card_id}") or {}
+            if ready and (value.get('status') != 'ready' or resource.get(f'{prefix}SyncStatus') != 'synced'
+                          or resource.get(f'{prefix}Saved') != f'assets/{relative}'):
+                sync_completed_card_resource(state, kind, card_id, relative)
                 changed = True
-                continue
-            pending.append({
-                "kind": str(value.get("kind") or ""),
-                "cardId": str(value.get("cardId") or ""),
-                "path": relative,
-                "requestedAt": str(value.get("requestedAt") or ""),
-            })
+            elif not ready and value.get('status') == 'ready':
+                value.update(status='pending', requestedAt=utc_now())
+                value.pop('completedAt', None)
+                value.pop('saved', None)
+                sync_missing_card_resource(state, kind, card_id)
+                changed = True
+            request = dict(kind=kind, cardId=card_id, path=relative,
+                           requestedAt=str(value.get('requestedAt') or ''))
+            if not ready:
+                pending.append(request)
+            public_requests.append({**request, 'status': 'ready' if ready else 'pending',
+                'saved': f'assets/{relative}' if ready else '',
+                'completedAt': str(value.get('completedAt') or '') if ready else '',
+                'lastAttempt': attempts.get(key, {})})
         if changed:
             write_monitor_state(state)
-    return {"items": sorted(pending, key=lambda row: row["requestedAt"], reverse=True), "count": len(pending)}
+        active = monitor_listener_active(state)
+    return {"items": sorted(pending, key=lambda row: row["requestedAt"], reverse=True),
+            "count": len(pending), "requests": public_requests, "listenerActive": active}
 
 
 def official_resource_attempts() -> dict[str, object]:
@@ -2874,38 +3142,35 @@ def record_official_resource_attempt(payload: dict[str, object]) -> dict[str, ob
     return {'recorded': True}
 
 
-def complete_official_card_resource_request(kind: str, raw_id: object, saved: object) -> None:
+def complete_official_card_resource_request(kind: str, raw_id: object, saved: object,
+                                           source: str = '') -> None:
     card_id = validate_key(raw_id, "card id")
     relative, _, _ = official_card_resource_definition(kind, card_id)
     if not valid_card_resource_file(validated_asset_path(relative), 'movie' in kind):
         raise ValueError('Card resource has not passed file validation')
-    key = f"{kind}/{card_id}"
     with MONITOR_STATE_LOCK:
         state = read_monitor_state()
-        requests = state.setdefault("resourceRequests", {})
-        value = requests.get(key)
-        if isinstance(value, dict):
-            value["status"] = "ready"
-            value["saved"] = str(saved or "")
-            value["completedAt"] = utc_now()
-        field_prefix = "dynamicCard" if kind in {"produce-movie", "produce-costume-movie"} else "staticCard"
-        card_type = "Support" if kind == "support-still" else "Produce"
-        resource = (state.get("cardResources") or {}).get(f"{card_type}/{card_id}")
-        sync_fields = {
-            f"{field_prefix}Status": "available",
-            f"{field_prefix}MirrorStatus": "available",
-            f"{field_prefix}SyncStatus": "synced",
-            f"{field_prefix}Saved": str(saved or ""),
-            f"{field_prefix}Verification": "verified",
-        }
-        if isinstance(resource, dict):
-            resource.update(sync_fields)
-            resource.update(monitor_card_release_fields(resource))
-        for row in (state.get("entries") or {}).values():
-            if isinstance(row, dict) and str(row.get("cardId") or "") == card_id:
-                row.update(sync_fields)
-                row.update(monitor_card_release_fields(row))
+        sync_completed_card_resource(state, kind, card_id, relative, source)
         write_monitor_state(state)
+
+
+def cache_local_resource(relative: str, content: bytes) -> dict[str, object]:
+    destination = validated_asset_path(relative)
+    normalized = destination.relative_to(ASSET_ROOT).as_posix()
+    for kind in ('produce-still', 'support-still', 'produce-movie', 'produce-costume-movie'):
+        card_id = destination.stem
+        if re.fullmatch(r'[0-9]{10}', card_id) and official_card_resource_definition(kind, card_id)[0] == normalized:
+            # The file and its local-import marker are one short transaction;
+            # an in-flight game download cannot slip between these two writes.
+            with MONITOR_STATE_LOCK:
+                result = import_official_card_resource(kind, card_id, content)
+                result['source'] = 'local-import'
+                state = read_monitor_state()
+                sync_completed_card_resource(state, kind, card_id, normalized, 'local-import')
+                write_monitor_state(state)
+            return result
+    atomic_write_bytes(destination, content)
+    return {'saved': str(destination.relative_to(PROJECT_ROOT)).replace('\\', '/'), 'bytes': len(content)}
 
 
 def fetch_community_card_resource(kind: str, raw_id: object) -> dict[str, object]:
@@ -2913,7 +3178,7 @@ def fetch_community_card_resource(kind: str, raw_id: object) -> dict[str, object
     relative, expected_type, max_size = official_card_resource_definition(kind, card_id)
     remote_url = f"{COMMUNITY_CARD_ROOT}/{relative}"
     destination = validated_asset_path(relative)
-    if destination.is_file() and 512 <= destination.stat().st_size <= max_size:
+    if valid_card_resource_file(destination, 'movie' in kind):
         return {
             "saved": str(destination.relative_to(PROJECT_ROOT)).replace("\\", "/"),
             "bytes": destination.stat().st_size,
@@ -2931,7 +3196,7 @@ def fetch_community_card_resource(kind: str, raw_id: object) -> dict[str, object
         content = response.read(max_size + 1)
     if len(content) < 512 or len(content) > max_size:
         raise ValueError("Community card resource size is invalid")
-    atomic_write_bytes(destination, content)
+    import_official_card_resource(kind, card_id, content, content_type)
     return {
         "saved": str(destination.relative_to(PROJECT_ROOT)).replace("\\", "/"),
         "bytes": len(content),
@@ -2977,6 +3242,26 @@ def import_official_card_resource(
         "kind": kind,
         "cardId": card_id,
     }
+
+
+def receive_official_card_resource(kind: str, raw_id: object, content: bytes,
+                                  content_type: str = '') -> dict[str, object]:
+    """Commit an official response unless a user already satisfied this request."""
+    card_id = validate_key(raw_id, 'card id')
+    relative, _, _ = official_card_resource_definition(kind, card_id)
+    destination = validated_asset_path(relative)
+    with MONITOR_STATE_LOCK:
+        state = read_monitor_state()
+        request = (state.get('resourceRequests') or {}).get(f'{kind}/{card_id}') or {}
+        if (request.get('status') == 'ready' and request.get('source') == 'local-import'
+                and valid_card_resource_file(destination, 'movie' in kind)):
+            return dict(saved=f'assets/{relative}', bytes=destination.stat().st_size,
+                        source='local-import', kind=kind, cardId=card_id,
+                        cached=True, retainedLocal=True)
+        result = import_official_card_resource(kind, card_id, content, content_type)
+        sync_completed_card_resource(state, kind, card_id, relative, 'official-game-session')
+        write_monitor_state(state)
+        return result
 
 
 class ViewerRequestHandler(SimpleHTTPRequestHandler):
@@ -3079,10 +3364,9 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def _send_media_range(self, request_path: str, range_header: str) -> None:
-        media_path = Path(self.translate_path(request_path)).resolve()
         try:
-            media_path.relative_to(PROJECT_ROOT.resolve())
-        except ValueError:
+            media_path = viewer_path(PROJECT_ROOT, Path(self.translate_path(request_path)))
+        except (ValueError, OSError, RuntimeError):
             self.send_error(403, "Media path is outside the project")
             return
         if not media_path.is_file():
@@ -3149,7 +3433,13 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
                         payload.get('action'), payload.get('token'), payload.get('ids', []))
                     self._send_json(result, status=400 if result.get('error') else 200)
                     return
-                if route not in ('/jobs', '/start', '/settings', '/resume', '/cancel', '/open', '/open-root'):
+                if route == '/resource-import':
+                    query = parse_qs(parsed.query)
+                    result = import_task_resource(PROJECT_ROOT, (query.get('id') or [''])[0],
+                                                  (query.get('path') or [''])[0], self._read_body())
+                    self._send_json(result, status=400 if result.get('error') else 200)
+                    return
+                if route not in ('/jobs', '/start', '/settings', '/resume', '/pause', '/pause-all', '/start-all', '/retry', '/cancel', '/open', '/open-root', '/resources'):
                     raise ValueError('Unknown offline export operation')
                 result = offline_export_relay(PROJECT_ROOT, 'POST', route, self._read_json())
                 self._send_json(result, status=400 if result.get('error') else 200)
@@ -3224,6 +3514,20 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             # LOCAL_MONITOR_BEGIN
+            if parsed.path == "/api/game-update-catalog-check":
+                host = self.headers.get("Host")
+                port = self.server.server_port
+                if (host not in (f"localhost:{port}", f"127.0.0.1:{port}")
+                        or self.headers.get("Origin") not in (None, f"http://{host}")):
+                    self._send_json({"error": "只接受工坊本机的资料检查"}, status=403)
+                    return
+                if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length", "0") != "0":
+                    self._send_json({"error": "资料检查不接受请求内容"}, status=400)
+                    return
+                started = maybe_start_monitor_enrichment(force=True)
+                self._send_json({"started": started, "running": MONITOR_ENRICHMENT_RUNNING})
+                return
+
             if parsed.path == "/api/game-update-observation":
                 self._send_json(observe_game_updates(self._read_json()))
                 return
@@ -3280,20 +3584,22 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
                 query = parse_qs(parsed.query)
                 kind = (query.get("kind") or [""])[0]
                 card_id = (query.get("id") or [""])[0]
-                self._send_json(fetch_community_card_resource(kind, card_id))
+                result = fetch_community_card_resource(kind, card_id)
+                complete_official_card_resource_request(kind, card_id, result.get('saved'),
+                                                       '' if result.get('cached') else 'community-mirror')
+                self._send_json(result)
                 return
 
             if parsed.path == "/api/import-official-card-resource":
                 query = parse_qs(parsed.query)
                 kind = (query.get("kind") or [""])[0]
                 card_id = (query.get("id") or [""])[0]
-                result = import_official_card_resource(
+                result = receive_official_card_resource(
                     kind,
                     card_id,
                     self._read_body(),
                     self.headers.get("Content-Type") or "",
                 )
-                complete_official_card_resource_request(kind, card_id, result.get("saved"))
                 self._send_json(result)
                 return
 
@@ -3323,13 +3629,8 @@ class ViewerRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/cache-resource":
                 query = parse_qs(parsed.query)
                 relative = (query.get("path") or [""])[0]
-                destination = validated_asset_path(relative)
                 content = self._read_body()
-                atomic_write_bytes(destination, content)
-                self._send_json({
-                    "saved": str(destination.relative_to(PROJECT_ROOT)).replace("\\", "/"),
-                    "bytes": len(content),
-                })
+                self._send_json(cache_local_resource(relative, content))
                 return
 
             if parsed.path == "/api/save-export":

@@ -411,7 +411,9 @@ class ScenarioCsvExportTests(unittest.TestCase):
     def test_activity_summary_uses_scanned_unit_membership(self) -> None:
         SERVER.SCENARIO_GROUP_SUMMARY_CACHE.clear()
         speakers = {"400109401": "真乃", "400109402": "灯織"}
-        with patch.object(SERVER, "fetch_scenario_tracks", side_effect=lambda event_type, event_id: [
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            SERVER, "LIBRARY_GROUP_METADATA_CACHE", Path(folder) / "groups.json"
+        ), patch.object(SERVER, "fetch_scenario_tracks", side_effect=lambda event_type, event_id: [
             {"speaker": speakers[event_id], "text": "test"},
         ]), patch.object(SERVER, "resolve_scenario_metadata", side_effect=lambda event_type, event_id: {
             "eventType": event_type, "eventId": event_id, "storyTitle": "test",

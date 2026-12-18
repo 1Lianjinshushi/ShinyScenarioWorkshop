@@ -66,6 +66,7 @@ canvas {
   flex-direction: column;
   gap: 16px;
   padding: 22px;
+  overflow-y: auto;
   color: #eee9f6;
   background: linear-gradient(165deg, #191624, #100e18 72%);
   border-left: 1px solid rgba(255,255,255,.12);
@@ -83,9 +84,52 @@ canvas {
 }
 
 .scenario-edit-actions {
+  flex: 0 0 auto;
   flex-wrap: wrap;
   justify-content: flex-start;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255,255,255,.1);
 }
+
+.scenario-edit-export-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.scenario-edit-export-actions button {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 10px;
+  font-size: 16px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.scenario-edit-export-actions button:not(:disabled):hover {
+  background: #40364f;
+  border-color: rgba(255,130,180,.5);
+}
+
+.scenario-edit-export-actions button:focus-visible {
+  outline: 2px solid #ff82b4;
+  outline-offset: 3px;
+}
+
+.scenario-edit-queue-status {
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.scenario-edit-queue-status[data-tone="good"] { color: #8cddb3; }
+.scenario-edit-queue-status[data-tone="error"] { color: #ffabb8; }
 
 .scenario-edit-header strong {
   display: block;
@@ -103,8 +147,8 @@ canvas {
 }
 
 .scenario-edit-return,
-.scenario-edit-save,
 .scenario-edit-export,
+.scenario-edit-queue,
 .scenario-edit-copy {
   appearance: none;
   padding: 10px 15px;
@@ -117,16 +161,8 @@ canvas {
   font-weight: 700;
 }
 
-.scenario-edit-save {
-  background: #d94f88;
-}
-
-.scenario-edit-save:disabled {
-  cursor: default;
-  opacity: .45;
-}
-
-.scenario-edit-export:disabled {
+.scenario-edit-export:disabled,
+.scenario-edit-queue:disabled {
   cursor: default;
   opacity: .45;
 }
@@ -229,13 +265,14 @@ canvas {
 
 .scenario-edit-field {
   min-height: 0;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .scenario-edit-translation-field {
-  flex: 1;
+  flex: 1 0 auto;
 }
 
 .scenario-edit-field textarea {
@@ -272,7 +309,7 @@ canvas {
   color: #bcb3c9;
   font-size: 12px;
   line-height: 1.4;
-  text-align: right;
+  text-align: left;
 }
 
 .scenario-edit-help {

@@ -1,0 +1,97 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const root = path.resolve(__dirname, '..');
+const app = fs.readFileSync(path.join(root, 'app.html'), 'utf8');
+const ui = fs.readFileSync(path.join(root, 'scripts/WorkshopFeedbackApp.js'), 'utf8');
+
+test('developer app has no feedback tab or feedback script request', () => {
+    assert(!app.includes('data-go-workspace="feedback"'));
+    assert(!app.includes('src="./scripts/WorkshopFeedback'));
+    assert(app.indexOf('<!-- SHARE_FEEDBACK_UI -->') < app.indexOf('src="./scripts/WorkspaceNavigation.js"'));
+    let mutations = 0;
+    vm.runInNewContext(ui, { window:{}, document:{querySelector: () => ({}), createElement: () => { mutations++; }} });
+    assert.equal(mutations, 0);
+});
+
+test('share feedback: repro, editable preview, consent, no-code image fallback, no silent transfer',
+    { skip: process.env.SSV_RUN_BROWSER_CONTROL_TEST !== '1', timeout:45000 }, async t => {
+    const { chromium } = require(process.env.SSV_PLAYWRIGHT);
+    const browser = await chromium.launch({ executablePath:process.env.SSV_CHROMIUM, headless:true });
+    t.after(() => browser.close());
+    const context = await browser.newContext({ viewport:{width:800,height:960}, acceptDownloads:true });
+    const page = await context.newPage();
+    const local = 'http://127.0.0.1:19834', allRequests = [], errors = [];
+    const html = app.slice(0, app.indexOf('<!-- SHARE_FEEDBACK_UI -->')) + '</body></html>';
+    const source = name => path.join(root, 'scripts', name + '.js');
+    await context.route('**/*', async route => {
+        const r = route.request(), url = new URL(r.url()); allRequests.push({ url:r.url(), method:r.method() });
+        if (url.origin !== local) return route.abort();
+        if (url.pathname === '/app.html') return route.fulfill({ contentType:'text/html; charset=utf-8', body:html });
+        if (/^\/(app(?:-related|-workspace)?|ui-button-font)\.css$/.test(url.pathname))
+            return route.fulfill({ path:path.join(root, url.pathname.slice(1)), contentType:'text/css' });
+        return route.fulfill({status:404,body:''});
+    });
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('dialog', d => d.accept());
+    await page.goto(local + '/app.html');
+    await page.evaluate(() => { window.SSV_SHARE_FEEDBACK = {version:'r23-test'}; });
+    for (const name of ['WorkshopFeedbackCapture','WorkshopFeedbackApp','WorkspaceNavigation']) await page.addScriptTag({path:source(name)});
+    const fb = k => page.locator('[data-fb="' + k + '"]');
+    const tab = page.locator('.workspace-nav [data-go-workspace="feedback"]');
+    await tab.click();
+    assert(await page.locator('#share-feedback').isVisible());
+    assert.equal(await fb('github').getAttribute('href'), null);
+    assert.equal(await page.evaluate(() => window.SSVFeedbackCapture.snapshot().active), false);
+    await fb('start').click(); await fb('reproduce').click();
+    assert(await page.locator('#offline-export-panel').isVisible());
+    assert(await page.locator('.fb-recording-link').isVisible());
+    await page.evaluate(async () => { await fetch('/api/offline-export/jobs?secret=r23-private'); });
+    await page.locator('.fb-recording-link').click();
+    await fb('prepare').click();
+    assert.equal(await page.evaluate(() => window.SSVFeedbackCapture.snapshot().active), false);
+    const body = await fb('report').inputValue();
+    assert.match(body, /SSV-FEEDBACK\/1.*r23-test/s);
+    assert.match(body, /SSV-EXP-REQUEST.*HTTP 404/);
+    assert.doesNotMatch(body, /r23-private|\/api\//);
+    await fb('consent').check();
+    assert.equal(await fb('github').getAttribute('href'), 'https://github.com/1Lianjinshushi/ShinyScenarioWorkshop/issues/new');
+    await fb('report').fill(body + '\n编辑的正文');
+    assert.equal(await fb('github').getAttribute('href'), null);
+    const downloadPromise = page.waitForEvent('download');
+    await fb('download').click(); assert.equal((await downloadPromise).suggestedFilename(), 'workshop-feedback.txt');
+    await fb('clear').click();
+    await fb('prepare').click();
+    assert.match(await fb('report').inputValue(), /未取得诊断码/);
+    assert(await fb('consent').isDisabled(), 'do not solicit an empty, no-evidence public issue');
+    const pngBytes = await page.evaluate(() => { const c = document.createElement('canvas'); c.width=25;c.height=27;
+        c.getContext('2d').fillRect(0,0,25,27); return c.toDataURL('image/png').split(',')[1]; });
+    const file = {name:'PERSONAL-NAME.png', mimeType:'image/png',buffer:Buffer.from(pngBytes,'base64')};
+    await fb('files').setInputFiles([file, file, file, file]);
+    await page.waitForFunction(() => document.querySelectorAll('.fb-image img').length === 3);
+    assert(!((await page.locator('#share-feedback').innerText()).includes('PERSONAL-NAME')));
+    assert.match(await fb('note').textContent(), /前 3 张/);
+    await fb('images').getByRole('button', {name:'移除'}).first().click();
+    await fb('consent').check();
+    await fb('drop').evaluate((el, b64) => {
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const dt = new DataTransfer(); dt.items.add(new File([bytes],'PRIVATE-CLIP.png',{type:'image/png'}));
+        el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true, clipboardData:dt}));
+    }, pngBytes);
+    await page.waitForFunction(() => document.querySelectorAll('.fb-image img').length === 3);
+    assert.equal(await fb('github').getAttribute('href'), null);
+    assert.equal(await fb('images').locator('[download]').first().getAttribute('download'), 'workshop-feedback-2.png');
+    assert.equal(await page.evaluate(() => Object.values(localStorage).some(v => /PRIVATE-CLIP|PERSONAL-NAME|data:image|编辑的正文|r23-private/.test(v))), false);
+    const tabBox = await tab.boundingBox(), firstBox = await page.locator('.workspace-nav button').first().boundingBox();
+    assert.equal(tabBox.y, firstBox.y, 'all five items remain on one row in compact navigation');
+    await fb('clear').click();
+    assert.equal(await fb('report').inputValue(), '');
+    assert.equal(await fb('images').locator('img').count(), 0);
+    assert.equal(await fb('github').getAttribute('href'), null);
+    assert.equal(allRequests.some(r => !r.url.startsWith(local + '/') && !r.url.startsWith('blob:')), false);
+    assert.equal(allRequests.some(r => !['GET','HEAD'].includes(r.method)), false);
+    assert.deepEqual(errors, []);
+});

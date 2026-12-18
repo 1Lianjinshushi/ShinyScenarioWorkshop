@@ -124,15 +124,19 @@ function Write-SpeakerRows([object[]]$Updates) {
 }
 
 function Write-AtomicText([string]$Destination, [string]$Content) {
+    Assert-ViewerPath $ProjectRoot $Destination
     Ensure-Directory ([IO.Path]::GetDirectoryName($Destination))
     $temporary = "$Destination.tmp-$PID"
+    Assert-ViewerPath $ProjectRoot $temporary
     [IO.File]::WriteAllText($temporary, $Content, $Utf8)
     Move-Item -LiteralPath $temporary -Destination $Destination -Force
 }
 
 function Write-AtomicBytes([string]$Destination, [byte[]]$Content) {
+    Assert-ViewerPath $ProjectRoot $Destination
     Ensure-Directory ([IO.Path]::GetDirectoryName($Destination))
     $temporary = "$Destination.tmp-$PID"
+    Assert-ViewerPath $ProjectRoot $temporary
     [IO.File]::WriteAllBytes($temporary, $Content)
     Move-Item -LiteralPath $temporary -Destination $Destination -Force
 }
@@ -144,6 +148,10 @@ function New-MonitorState {
         initialized = $false
         initializedAt = ''
         lastObservedAt = ''
+        lastFullObservationAt = ''
+        cardResourceHistoryKeys = $null
+        cardResourceReceiptCache = @()
+        lastCardResourceDiscovery = @{observedAt=''; keys=@()}
         assetVersion = ''
         entries = @{}
         metadata = @{}
@@ -254,9 +262,13 @@ function Update-MonitorStateSchema([object]$State, [int]$PreviousVersion) {
 function Read-MonitorState {
     if (-not [IO.File]::Exists($MonitorState)) { return New-MonitorState }
     try {
-        $raw = [IO.File]::ReadAllText($MonitorState, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        # Keep the ISO offset when a newer pwsh reads the same state as Python
+        # or Windows PowerShell. A culture-formatted UTC DateTime loses the Z.
+        $jsonOptions = @{}
+        if ($PSVersionTable.PSVersion -ge [version]'7.5') { $jsonOptions.DateKind = 'String' }
+        $raw = [IO.File]::ReadAllText($MonitorState, [Text.Encoding]::UTF8) | ConvertFrom-Json @jsonOptions
         $state = New-MonitorState
-        foreach ($name in @('version', 'initialized', 'initializedAt', 'lastObservedAt', 'assetVersion', 'lastEnrichmentAt')) {
+        foreach ($name in @('version', 'initialized', 'initializedAt', 'lastObservedAt', 'lastFullObservationAt', 'assetVersion', 'lastEnrichmentAt', 'cardResourceHistoryKeys', 'cardResourceReceiptCache', 'lastCardResourceDiscovery')) {
             if ($raw.PSObject.Properties.Name -contains $name) { $state[$name] = $raw.$name }
         }
         if ($null -ne $raw.listenerStatus) { $state.listenerStatus = ConvertTo-MonitorHashtable $raw.listenerStatus }
@@ -349,6 +361,51 @@ function ConvertTo-ValidatedCardResource([object]$Value) {
     return $row
 }
 
+function Get-ObservedCardArtKeys($Rows, [switch]$Legacy) {
+    foreach ($row in $Rows) {
+        if ($row.implementationSource -cne 'official-game-asset-map' -or ($Legacy -and -not $row.lastSeenAt)) { continue }
+        if ($row.cardType -cnotin @('Produce','Support') -or $row.cardId -notmatch '^[0-9]{10}$') { continue }
+        $kinds = if ($row.cardType -ceq 'Produce') { 'produce-still','produce-movie' } else { 'support-still' }
+        foreach ($kind in $kinds) {
+            $prefix = if ($kind -eq 'produce-movie') { 'dynamicCard' } else { 'staticCard' }
+            $status = $row.("${prefix}Status")
+            if ($Legacy -and $row.("${prefix}Source") -in @('local-import','community-mirror')) { continue }
+            if ($status -cne 'listed' -and (-not $Legacy -or $status -cne 'available')) { continue }
+            if ($row.("${prefix}Path") -ceq (Get-OfficialResourceRelative $kind $row.cardId)) { "$kind/$($row.cardId)" }
+        }
+    }
+}
+
+function Update-CardArtInventory($State, $Rows, [string]$ReceiptId, [string]$ObservedAt, [string]$AssetVersion) {
+    if ($ReceiptId -and $ReceiptId -cnotmatch '^[0-9a-f]{32}$') { throw 'invalid inventoryReceiptId' }
+    $current = @(Get-ObservedCardArtKeys $Rows | Sort-Object -Unique)
+    if ($ReceiptId) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($AssetVersion + "`n" + ($current -join "`n"))))).Replace('-','').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        foreach ($r in $State.cardResourceReceiptCache) {
+            if ($r.id -cne $ReceiptId) { continue }
+            if ($r.digest -cne $digest) { throw 'inventoryReceiptId reused for a different resource inventory' }
+            return $r.keys
+        }
+    }
+    $seen = New-Object 'Collections.Generic.HashSet[string]'
+    $hasBaseline = $null -ne $State.cardResourceHistoryKeys
+    if ($hasBaseline) {
+        foreach ($key in $State.cardResourceHistoryKeys) { [void]$seen.Add($key) }
+    } else {
+        foreach ($key in (Get-ObservedCardArtKeys $State.cardResources.Values -Legacy)) { [void]$seen.Add($key) }
+        $hasBaseline = $seen.Count -gt 0 -and $State.initialized
+    }
+    $new = @(foreach ($key in $current) { if ($seen.Add($key) -and $hasBaseline) { $key } })
+    if ($current.Count) { $State.cardResourceHistoryKeys = @($seen | Sort-Object) }
+    if ($new.Count) { $State.lastCardResourceDiscovery = @{observedAt=$ObservedAt; keys=$new} }
+    if ($ReceiptId) {
+        $State.cardResourceReceiptCache = @($State.cardResourceReceiptCache | Select-Object -Last 15) + @(@{id=$ReceiptId; digest=$digest; keys=$new})
+    }
+    return $new
+}
+
 function Add-MonitorCardLibraryFields([object]$Row, [object]$Cards) {
     $source = ConvertTo-MonitorHashtable $Row
     $eventType = ([string]$source.eventType).Trim()
@@ -407,6 +464,7 @@ function Add-MonitorLocalCardResource([object]$Row) {
     if ($source.cardType -eq 'Produce') { $paths.dynamicCard = "movies/idols/card/$id.mp4" }
     foreach ($prefix in $paths.Keys) {
         $file = Join-Path $AssetRoot $paths[$prefix]
+        Assert-ViewerPath $ProjectRoot $file
         $valid = Test-CardResourceFile $file ($prefix -eq 'dynamicCard')
         if ($valid) {
             $source["${prefix}Status"] = 'available'
@@ -532,6 +590,8 @@ function Get-MonitorPublicState([object]$State, [int]$Limit = $MaxMonitorEntries
         initialized = [bool]$State.initialized
         initializedAt = [string]$State.initializedAt
         lastObservedAt = [string]$State.lastObservedAt
+        lastFullObservationAt = [string]$State.lastFullObservationAt
+        lastCardResourceDiscovery = $State.lastCardResourceDiscovery
         assetVersion = [string]$State.assetVersion
         totalCount = $items.Count
         unreadCount = $unread
@@ -568,7 +628,7 @@ function Get-MonitorImplementationChanges([object]$Old, [object]$New) {
 function Save-GameUpdateStatus([object]$Payload) {
     $allowed = @(
         'script-started', 'webpack-captured', 'webpack-missed', 'asset-map-found',
-        'asset-map-missing', 'empty-asset-map', 'scan-error', 'baseline-sent',
+        'inventory-waiting', 'asset-map-missing', 'empty-asset-map', 'scan-error', 'baseline-sent',
         'local-http-error'
     )
     $stage = ([string]$Payload.stage).Trim()
@@ -593,6 +653,21 @@ function Save-GameUpdateStatus([object]$Payload) {
     return Get-MonitorPublicState $state
 }
 
+function Get-MonitorObservationReply($State, [bool]$Compact, $Delta, $NewArtKeys, [string]$ReceiptId) {
+    $public = if ($Compact) {
+        $pending = @($State.entries.Values | Where-Object {
+            $_.officialScenarioConfirmed -ne $false -and $_.eventType -eq 'produce_events' -and $_.eventId -match '^[23]\d{8}$' -and $_.updateDetectedAt -and
+            (-not $_.cardName -or -not $_.storyTitle -or $_.staticCardStatus -ne 'available' -or
+                ($_.cardType -eq 'Produce' -and $_.dynamicCardStatus -notin @('available', 'not-applicable')))
+        }).Count
+        [ordered]@{ totalCount=$State.entries.Count; pendingImplementationCount=$pending }
+    } else { Get-MonitorPublicState $State }
+    foreach ($key in $Delta.Keys) { $public[$key] = $Delta[$key] }
+    $public.newCardResourceKeys = $NewArtKeys
+    $public.inventoryReceiptId = $ReceiptId
+    return $public
+}
+
 function Save-GameUpdateObservation([object]$Payload) {
     $rawEntries = @($Payload.entries)
     $rawMetadata = @($Payload.metadata)
@@ -600,18 +675,35 @@ function Save-GameUpdateObservation([object]$Payload) {
     if ($rawEntries.Count -gt $MaxMonitorEntries -or $rawMetadata.Count -gt $MaxMonitorEntries -or $rawResources.Count -gt $MaxMonitorEntries) {
         throw 'monitor observation is too large'
     }
+    if ($Payload.metadataOnly) { $rawResources = @() }
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $state = Read-MonitorState
     $wasInitialized = [bool]$state.initialized
     $officialInventoryComplete = $rawResources.Count -gt 0
-    $libraryMetadata = Read-JsonDataFile $LibraryGroupMetadataCache
-    $libraryCards = ConvertTo-MonitorHashtable $(if ($null -ne $libraryMetadata) { $libraryMetadata.cards } else { @{} })
     $newKeys = New-Object Collections.Generic.List[string]
     $newResourceKeys = New-Object Collections.Generic.List[string]
 
-    foreach ($value in $rawResources) {
-        if ($null -eq $value) { continue }
-        $resource = ConvertTo-ValidatedCardResource $value
+    $observedResources = @(foreach ($value in $rawResources) {
+        if ($null -ne $value) { ConvertTo-ValidatedCardResource $value }
+    })
+    $receiptId = if ($Payload.metadataOnly) { '' } else { [string]$Payload.inventoryReceiptId }
+    $assetVersion = ([string]$Payload.assetVersion).Substring(0, [Math]::Min(100, ([string]$Payload.assetVersion).Length))
+    $newArtKeys = @()
+    if (-not $Payload.metadataOnly) {
+        $existingReceipt = $null
+        if ($receiptId) {
+            foreach ($record in $state.cardResourceReceiptCache) {
+                if ($record.id -ceq $receiptId) { $existingReceipt = $record; break }
+            }
+        }
+        $newArtKeys = @(Update-CardArtInventory $state $observedResources $receiptId $now $assetVersion)
+        if ($null -ne $existingReceipt) {
+            return Get-MonitorObservationReply $state ([bool]$Payload.compactResponse) (ConvertTo-MonitorHashtable $existingReceipt.ack) $newArtKeys $receiptId
+        }
+    }
+    $libraryMetadata = Read-JsonDataFile $LibraryGroupMetadataCache
+    $libraryCards = ConvertTo-MonitorHashtable $(if ($null -ne $libraryMetadata) { $libraryMetadata.cards } else { @{} })
+    foreach ($resource in $observedResources) {
         $old = $(if ($state.cardResources.ContainsKey($resource.key)) { $state.cardResources[$resource.key] } else { @{} })
         if ($wasInitialized -and -not $state.cardResources.ContainsKey($resource.key)) { $newResourceKeys.Add($resource.key) }
         $mergedResource = Add-MonitorLocalCardResource (Merge-MonitorRows $old $resource)
@@ -709,16 +801,28 @@ function Save-GameUpdateObservation([object]$Payload) {
         $state.entries[$key] = $merged
     }
 
-    if (-not $wasInitialized) {
+    $fullObservation = $null -ne $Payload.entries -and $rawEntries.Count -gt 0 -and -not $Payload.metadataOnly
+    if ($fullObservation) { $state.lastFullObservationAt = $now }
+    $baselineObservation = $fullObservation -or ($observedResources.Count -gt 0 -and -not $Payload.metadataOnly)
+    if (-not $wasInitialized -and $baselineObservation) {
         $state.initialized = $true
         $state.initializedAt = $now
     }
     $state.lastObservedAt = $now
-    $state.assetVersion = ([string]$Payload.assetVersion).Substring(0, [Math]::Min(100, ([string]$Payload.assetVersion).Length))
+    if ($assetVersion) { $state.assetVersion = $assetVersion }
     # Recent known cards are eligible even if correlation happened on an earlier
     # scan. No ownership/card-album request and no automatic movie download.
     $autoCandidates = New-Object Collections.Generic.HashSet[string]
+    $listedNow = New-Object Collections.Generic.HashSet[string]
     foreach ($key in $newResourceKeys) { [void]$autoCandidates.Add($key) }
+    foreach ($key in $newArtKeys) {
+        if ($key -match '^(produce|support)-still/([0-9]{10})$') {
+            $cardType = if ($Matches[1] -eq 'produce') { 'Produce' } else { 'Support' }
+            $resourceKey = "$cardType/$($Matches[2])"
+            [void]$autoCandidates.Add($resourceKey)
+            [void]$listedNow.Add($resourceKey)
+        }
+    }
     foreach ($row in $state.entries.Values) {
         if (-not $row.cardId -or -not $row.updateDetectedAt) { continue }
         try { $age = ([DateTime]::UtcNow - [DateTime]::Parse([string]$row.updateDetectedAt).ToUniversalTime()).TotalDays } catch { continue }
@@ -732,7 +836,7 @@ function Save-GameUpdateObservation([object]$Payload) {
         }
     }
     $enqueued = 0
-    foreach ($key in @($autoCandidates | Sort-Object { [string]$state.cardResources[$_].firstSeenAt } -Descending)) {
+    foreach ($key in @($autoCandidates | Sort-Object @{Expression={$listedNow.Contains($_)};Descending=$true}, @{Expression={ [string]$state.cardResources[$_].firstSeenAt };Descending=$true}, @{Expression={$_};Descending=$true})) {
         if (-not $state.cardResources.ContainsKey($key)) { continue }
         $row = $state.cardResources[$key]
         if (([string]$row.cardId) -notmatch '^\d{10}$' -or $row.cardType -notin @('Produce', 'Support')) { continue }
@@ -747,23 +851,12 @@ function Save-GameUpdateObservation([object]$Payload) {
             path=(Get-OfficialResourceRelative $kind $row.cardId); status='pending'; requestedAt=$now}
         $enqueued++
     }
+    $ack = @{baselineCreated=(-not $wasInitialized -and $baselineObservation); newCount=$newKeys.Count; newKeys=@($newKeys);
+        resourceCorrelationCount=$correlations.Count; resourceCorrelationGroups=@($correlations.Keys | Sort-Object); automaticStaticRequests=$enqueued}
+    if ($receiptId) { $state.cardResourceReceiptCache[-1].ack = $ack }
+    if ($null -ne $Payload.metadata -and $rawMetadata.Count) { Save-MonitorOfficialMetadata @($rawMetadata) }
     Write-MonitorState $state
-    Save-MonitorOfficialMetadata @($rawMetadata)
-    $public = if ($Payload.compactResponse) {
-        $pending = @($state.entries.Values | Where-Object {
-            $_.eventType -eq 'produce_events' -and $_.eventId -match '^[23]\d{8}$' -and $_.updateDetectedAt -and
-            (-not $_.cardName -or -not $_.storyTitle -or $_.staticCardStatus -ne 'available' -or
-                ($_.cardType -eq 'Produce' -and $_.dynamicCardStatus -notin @('available', 'not-applicable')))
-        }).Count
-        [ordered]@{ totalCount=$state.entries.Count; pendingImplementationCount=$pending }
-    } else { Get-MonitorPublicState $state }
-    $public.baselineCreated = -not $wasInitialized
-    $public.newCount = $newKeys.Count
-    $public.newKeys = @($newKeys)
-    $public.resourceCorrelationCount = $correlations.Count
-    $public.resourceCorrelationGroups = @($correlations.Keys | Sort-Object)
-    $public.automaticStaticRequests = $enqueued
-    return $public
+    return Get-MonitorObservationReply $state ([bool]$Payload.compactResponse) $ack $newArtKeys $receiptId
 }
 
 function Acknowledge-GameUpdates {
@@ -1052,6 +1145,7 @@ function New-ScenarioGroupArchive([object]$Payload) {
 
 function Fetch-CommunityCardResource([string]$Kind, [object]$RawId) {
     $cardId = Test-SafeKey $RawId 'card id'
+    $null = Get-OfficialResourceRelative $Kind $cardId
     $definitions = @{
         'produce-still' = @{ relative = "images/content/idols/card/$cardId.jpg"; type = 'image/'; max = $MaxExternalCardSize }
         'support-still' = @{ relative = "images/content/support_idols/card/$cardId.jpg"; type = 'image/'; max = $MaxExternalCardSize }
@@ -1065,7 +1159,7 @@ function Fetch-CommunityCardResource([string]$Kind, [object]$RawId) {
     $maxSize = [long]$definition.max
     $remoteUrl = "$CommunityCardRoot/$relative"
     $destination = Resolve-AssetDestination $relative
-    if ([IO.File]::Exists($destination)) {
+    if (Test-CardResourceFile $destination ($Kind -like '*movie*')) {
         $existingLength = (Get-Item -LiteralPath $destination).Length
         if ($existingLength -ge 512 -and $existingLength -le $maxSize) {
             return [PSCustomObject]@{
@@ -1094,7 +1188,7 @@ function Fetch-CommunityCardResource([string]$Kind, [object]$RawId) {
             }
             $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
             if ($bytes.Length -lt 512 -or $bytes.Length -gt $maxSize) { throw 'Community card resource size is invalid' }
-            Write-AtomicBytes $destination $bytes
+            $null = Import-OfficialCardResource $Kind $cardId $bytes $contentType
             return [PSCustomObject]@{
                 saved = "assets/$relative"
                 bytes = $bytes.Length
@@ -1110,6 +1204,7 @@ function Fetch-CommunityCardResource([string]$Kind, [object]$RawId) {
 
 function Import-OfficialCardResource([string]$Kind, [object]$RawId, [byte[]]$Bytes, [string]$ContentType) {
     $cardId = Test-SafeKey $RawId 'card id'
+    $null = Get-OfficialResourceRelative $Kind $cardId
     $definitions = @{
         'produce-still' = @{ relative = "images/content/idols/card/$cardId.jpg"; type = 'image/'; max = $MaxExternalCardSize }
         'support-still' = @{ relative = "images/content/support_idols/card/$cardId.jpg"; type = 'image/'; max = $MaxExternalCardSize }
@@ -1153,6 +1248,7 @@ function Resolve-AssetDestination([string]$Relative) {
     $destination = [IO.Path]::GetFullPath((Join-Path $AssetRoot ($normalized.Replace('/', [IO.Path]::DirectorySeparatorChar))))
     $assetPrefix = [IO.Path]::GetFullPath($AssetRoot).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     if (-not $destination.StartsWith($assetPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe asset path' }
+    Assert-ViewerPath $ProjectRoot $destination
     return $destination
 }
 
@@ -1162,7 +1258,11 @@ function Resolve-StaticFile([string]$UrlPath) {
     $relative = $decoded.Replace('/', [IO.Path]::DirectorySeparatorChar)
     $full = [IO.Path]::GetFullPath((Join-Path $ProjectRoot $relative))
     if (-not $full.StartsWith($ProjectPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe static path' }
-    if ([IO.Directory]::Exists($full)) { $full = Join-Path $full 'index.html' }
+    Assert-ViewerPath $ProjectRoot $full
+    if ([IO.Directory]::Exists($full)) {
+        $full = Join-Path $full 'index.html'
+        Assert-ViewerPath $ProjectRoot $full
+    }
     return $full
 }
 
@@ -1385,13 +1485,17 @@ function Handle-ApiRequest([IO.Stream]$Stream, [object]$Request) {
             Write-JsonResponse $Stream (Invoke-OfflineExportBridge 'GET' '/jobs' @{})
             return
         }
-        if ($Request.Method -ne 'POST' -or $route -notin @('/jobs', '/start', '/settings', '/resume', '/cancel', '/open', '/open-root', '/attention')) { Write-ErrorResponse $Stream 400 'Unknown offline export operation'; return }
+        if ($Request.Method -ne 'POST' -or $route -notin @('/jobs', '/start', '/settings', '/resume', '/pause', '/pause-all', '/start-all', '/retry', '/cancel', '/open', '/open-root', '/attention', '/resources', '/resource-import')) { Write-ErrorResponse $Stream 400 'Unknown offline export operation'; return }
         if ($Request.Headers['X-SSV-Offline'] -ne '1' -or ($Request.Headers['Origin'] -and $Request.Headers['Origin'] -ne "http://$hostValue")) {
             Write-ErrorResponse $Stream 403 'Only the local workshop may submit export jobs'; return
         }
-        $payload = Read-JsonBody $Request
-        if ($route -eq '/attention') { $result = Invoke-OfflineProgressAttention $payload }
-        else { $result = Invoke-OfflineExportBridge 'POST' $route $payload }
+        if ($route -eq '/resource-import') {
+            $result = Import-OfflineTaskResource (Get-QueryValue $Request.Query 'id') (Get-QueryValue $Request.Query 'path') $Request.Body
+        } else {
+            $payload = Read-JsonBody $Request
+            if ($route -eq '/attention') { $result = Invoke-OfflineProgressAttention $payload }
+            else { $result = Invoke-OfflineExportBridge 'POST' $route $payload }
+        }
         $status = 200
         if ($result.error) { $status = 400 }
         Write-JsonResponse $Stream $result $status
@@ -1477,7 +1581,7 @@ function Handle-ApiRequest([IO.Stream]$Stream, [object]$Request) {
         $kind = Get-QueryValue $Request.Query 'kind'
         $cardId = Get-QueryValue $Request.Query 'id'
         $result = Fetch-CommunityCardResource $kind $cardId
-        Complete-OfficialResourceRequest $kind $cardId
+        Complete-OfficialResourceRequest $kind $cardId $(if ($result.cached) { '' } else { 'community-mirror' })
         Write-JsonResponse $Stream $result
         return
     }
@@ -1497,8 +1601,7 @@ function Handle-ApiRequest([IO.Stream]$Stream, [object]$Request) {
         $kind = Get-QueryValue $Request.Query 'kind'
         $cardId = Get-QueryValue $Request.Query 'id'
         $contentType = if ($Request.Headers.ContainsKey('Content-Type')) { $Request.Headers['Content-Type'] } else { '' }
-        $result = Import-OfficialCardResource $kind $cardId $Request.Body $contentType
-        Complete-OfficialResourceRequest $kind $cardId
+        $result = Receive-OfficialCardResource $kind $cardId $Request.Body $contentType
         Write-JsonResponse $Stream $result
         return
     }
@@ -1532,12 +1635,7 @@ function Handle-ApiRequest([IO.Stream]$Stream, [object]$Request) {
     }
     if ($Request.Method -eq 'POST' -and $Request.Path -eq '/api/cache-resource') {
         $relative = Get-QueryValue $Request.Query 'path'
-        $destination = Resolve-AssetDestination $relative
-        Write-AtomicBytes $destination $Request.Body
-        Write-JsonResponse $Stream ([PSCustomObject]@{
-            saved = "assets/$(([string]$relative).Replace('\', '/').TrimStart('/'))"
-            bytes = $Request.Body.Length
-        })
+        Write-JsonResponse $Stream (Save-LocalCachedResource $relative $Request.Body)
         return
     }
     if ($Request.Method -eq 'POST' -and $Request.Path -eq '/api/save-export') {

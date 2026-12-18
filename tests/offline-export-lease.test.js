@@ -22,6 +22,12 @@ test('managed worker rejects an untrusted queue lease instead of bypassing globa
     assert.throws(()=>acquireWorker(root,{SSV_PROOF_QUEUE_TOKEN:group.token,SSV_PROOF_SLOT:'1'}), /Invalid managed/);
     group();
 });
+
+test('parked lifetime lease excludes new service even with both execution slots released', t => {
+    const root = fixture(t), lifetime = acquireLock(path.join(root, 'exports/.offline-lifetime-' + 'a'.repeat(32) + '.lock'));
+    assert.throws(() => acquireExportGroup(root), /已有直出/);
+    lifetime(); acquireExportGroup(root)();
+});
 test('lease waits without entering a busy operation, honours cancellation and releases on errors', async t => {
     const root=fixture(t), file=path.join(root,'exports/allocation.lock');
     let unblock; const hold=new Promise(r=>unblock=r), trace=[];

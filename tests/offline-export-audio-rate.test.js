@@ -8,10 +8,12 @@ const { EventEmitter } = require('node:events');
 const { AUDIO_PCM_FORMAT, validAudioCache, validateDecodedAudio } = require('../experiments/offline-export/profile.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../experiments/offline-export/page.js'), 'utf8');
 
-function harness(deviceRate, { httpStatus = 200, decodeError = false, returnedRate = 48000, mono = false } = {}) {
+function harness(deviceRate, { httpStatus = 200, decodeError = false, returnedRate = 48000, mono = false, sampleCount = 3 } = {}) {
     const contexts = [], decoded = [];
-    const channels = mono ? [new Float32Array([.25, -.5, .75])] : [new Float32Array([.25, -.5, .75]), new Float32Array([-.25, .5, -.75])];
-    const buffer = { sampleRate: returnedRate, length: 3, duration: 3 / returnedRate,
+    const channels = sampleCount === 3
+        ? (mono ? [new Float32Array([.25, -.5, .75])] : [new Float32Array([.25, -.5, .75]), new Float32Array([-.25, .5, -.75])])
+        : Array.from({ length: mono ? 1 : 2 }, (_, c) => Float32Array.from({ length: sampleCount }, (_, i) => Math.sin(i * .013 + c) * .75));
+    const buffer = { sampleRate: returnedRate, length: sampleCount, duration: sampleCount / returnedRate,
         numberOfChannels: channels.length, getChannelData: i => channels[i] };
     class OfflineAudioContext {
         constructor(channels, length, rate) { contexts.push({ channels, length, rate }); this.sampleRate = rate; }
@@ -74,4 +76,19 @@ test('PCM reuse requires source hash, explicit rate/format version and exact byt
         assert.equal(validAudioCache(bad, 'hash', 384000), false);
     assert.equal(validAudioCache(good, 'changed', 384000), false);
     assert.equal(validAudioCache(good, 'hash', 383992), false);
+});
+
+test('long PCM transfers retain exact channel samples and the final partial chunk', async () => {
+    for (const mono of [false, true]) {
+        const { proof } = harness(44100, { mono, sampleCount: 48000 * 9 + 137 });
+        const metadata = await proof.decodeAudio('/audio');
+        const chunks = [];
+        for (let start = 0; start < metadata.samples; start += 48000)
+            chunks.push(Buffer.from(proof.audioChunk(start), 'base64'));
+        assert.equal(chunks.length, 10); assert.equal(chunks.at(-1).length, 137 * 8);
+        const actual = Buffer.concat(chunks), expected = Buffer.alloc(metadata.samples * 8);
+        const left = proof.decodedAudio.getChannelData(0), right = proof.decodedAudio.getChannelData(mono ? 0 : 1);
+        for (let i = 0; i < metadata.samples; i++) { expected.writeFloatLE(left[i], i * 8); expected.writeFloatLE(right[i], i * 8 + 4); }
+        assert.deepEqual(actual, expected);
+    }
 });

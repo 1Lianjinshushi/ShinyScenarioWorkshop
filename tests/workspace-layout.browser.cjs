@@ -90,7 +90,9 @@ const server = http.createServer(async (req, res) => {
         await page.screenshot({path:path.join(screenshots,'workbench-desktop.png'),fullPage:true,animations:'disabled'});
         await page.locator('.workspace-nav [data-go-workspace="library"]').click();
         assert(await page.locator('#game-update-monitor #game-update-rebuild-labels').isVisible());
-        assert(await page.locator('#game-update-monitor a[href="https://shinycolors.enza.fun/"]').isVisible());
+        const checkLink = page.locator('#game-update-monitor #game-update-check');
+        assert(await checkLink.isVisible());
+        assert.equal(await checkLink.getAttribute('href'), 'https://shinycolors.enza.fun/#ssv-workshop-port=' + server.address().port);
         assert(await page.locator('#game-update-monitor #game-update-note').isVisible());
         await page.locator('#library-tab-all').click();
         const rootTree=page.locator('#library-pane-all .monitor-tree-node').first();

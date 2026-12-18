@@ -15,13 +15,14 @@
 
     async function requestScenario(eventType, eventId) {
         const candidates = [
+            `./assets/json/${eventType}/${eventId}.json`,
             `${remoteRoot}/json/${eventType}/${eventId}.json`,
             `${remoteJsonFallback}/${eventType}/${eventId}.json`,
         ];
         const errors = [];
         for (const url of candidates) {
             try {
-                const response = await fetch(url, { cache: 'no-store', mode: 'cors' });
+                const response = await fetch(url, { cache: 'no-store', mode: 'cors', signal: AbortSignal.timeout(30000) });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const rawJson = await response.text();
                 const tracks = JSON.parse(rawJson);
@@ -56,7 +57,7 @@
             list.appendChild(empty);
             badge.textContent = '没有命中';
             badge.className = 'badge warn';
-            return;
+            if (!result.indexed) return;
         }
 
         result.hits.forEach((hit) => {
@@ -86,8 +87,15 @@
             row.append(id, meta, load);
             list.appendChild(row);
         });
-        badge.textContent = `命中 ${result.hits.length} 段`;
-        badge.className = 'badge good';
+        if (result.indexed) {
+            for (const miss of result.misses) {
+                const row = document.createElement('p'); row.className = 'bad';
+                row.textContent = `${miss.eventId} 未取得：${miss.errors.join('；')}`;
+                list.appendChild(row);
+            }
+        }
+        badge.textContent = result.indexed ? `已取得 ${result.hits.length}/${result.total} 段 · 失败 ${result.misses.length}` : `命中 ${result.hits.length} 段（号段探测）`;
+        badge.className = result.indexed && result.misses.length ? 'badge warn' : 'badge good';
     }
 
     async function fetchRelatedScenarios() {
@@ -107,11 +115,17 @@
         list.replaceChildren();
         badge.textContent = '正在检索…';
         badge.className = 'badge warn';
-        setGlobalStatus(`正在从 ${keys.eventId} 起检索两个关联号段…`);
+        setGlobalStatus(`正在查找 ${keys.eventId} 所属资源库完整分组…`);
 
         const eventTypes = [keys.eventType, ...standardTypes];
         try {
-            const result = await RelatedScenarioSearch.scan({
+            const response = await fetch('./api/game-update-monitor', { cache: 'no-store', signal: AbortSignal.timeout(30000) });
+            if (!response.ok) throw new Error('无法读取资源库完整索引：HTTP ' + response.status);
+            const index = await response.json();
+            if (!Array.isArray(index.items)) throw new Error('资源库索引格式无效，未开始抓取');
+            if (index.totalCount > index.items?.length) throw new Error('资源库索引返回不完整，未开始抓取以免漏篇');
+            const candidates = RelatedScenarioSearch.indexedCandidates(index.items, keys.eventType, keys.eventId, GameUpdateMonitorCore.classifyScenario);
+            const options = {
                 seedId: keys.eventId,
                 eventTypes,
                 tensCount: 2,
@@ -129,19 +143,25 @@
                 },
                 onProgress: (progress) => {
                     if (progress.phase === 'testing') {
-                        badge.textContent = `探测 ${progress.eventId}`;
-                        setGlobalStatus(`关联检索：${progress.group} · 正在探测 ${progress.eventId} · 已命中 ${progress.hits} 段`);
+                        badge.textContent = progress.total ? `已检查 ${progress.completed}/${progress.total}` : `探测 ${progress.eventId}`;
+                        setGlobalStatus(`关联检索：${progress.total ? '完整分组 ' + progress.total + ' 篇' : '索引未收录，使用有限号段探测'} · 正在取得 ${progress.eventId} · 已命中 ${progress.hits} 段`);
                     }
                 },
-            });
-            RelatedScenarioSearch.saveManifest(result);
+            };
+            const result = candidates.length ? await RelatedScenarioSearch.scanCandidates({ ...options, candidates })
+                : await RelatedScenarioSearch.scan(options);
+            let storageWarning = '';
+            try { RelatedScenarioSearch.saveManifest(result); } catch (error) { storageWarning = '；关联列表保存失败：' + error.message; }
             renderResult(result);
+            if (result.indexed && result.misses.length) globalThis.SSVFeedbackCapture?.record('text-pack', 'SSV-TXT-PARTIAL', 'group');
             window.dispatchEvent(new CustomEvent('ssv-related-manifest-updated', { detail: result }));
             setGlobalStatus(
-                `关联检索完成：探测 ${result.tested} 个编号，命中并留档 ${result.hits.length} 段日文 JSON。`,
-                result.hits.length ? 'good' : 'error',
+                `关联检索完成：${result.indexed ? '完整分组' : '有限号段探测（不保证全篇）'} ${result.tested} 个编号，已留档 ${result.hits.length} 段日文 JSON。`
+                    + (result.indexed && result.misses.length ? `仍有 ${result.misses.length} 段未取得，详情见下方，可再次检索补齐。` : '') + storageWarning,
+                result.hits.length && !(result.indexed && result.misses.length) && !storageWarning ? 'good' : 'error',
             );
         } catch (error) {
+            globalThis.SSVFeedbackCapture?.record('text-pack', 'SSV-TXT-EXTRACT', 'group');
             badge.textContent = '检索失败';
             badge.className = 'badge warn';
             setGlobalStatus(`关联检索失败：${error.message}`, 'error');

@@ -60,3 +60,77 @@ test('terminal detection never skips new dialogue, silent story actions, movies 
     assert.equal(flow.terminalDialogue([{ text: 'line' }, { label: 'loop', nextLabel: 'loop' }], 0), false);
     assert.equal(flow.terminalDialogue([{ textFrame: 'off' }, { label: 'end' }], 0), false);
 });
+
+function rectangleTail() {
+    // Native 302102601 ending shape, not a rewritten source track list.
+    return [{ text: 'last', voice: 'last-voice' }, {
+        textFrame: 'off', effectLabel: 'black',
+        effectTarget: { type: 'rect', width: 1136, height: 640, color: '000000' },
+        effectValue: { type: 'from', alpha: 0, time: 5000, easing: 'easeOutQuart' }, waitType: 'effect',
+    }, { textFrame: 'off', stillCtrl: 'off' }, {
+        textFrame: 'off', effectLabel: 'black', effectValue: { type: 'to', alpha: 0, time: 240 }, waitType: 'effect',
+    }, { textFrame: 'off', waitType: 'time', waitTime: 500 }, { label: 'end', textFrame: 'off' }];
+}
+
+test('native full-screen black rectangle cleanup is omitted before still removal/reveal and final wait', () => {
+    const tracks = rectangleTail(), original = JSON.stringify(tracks);
+    assert.equal(flow.terminalDialogue(tracks, 0), true);
+    assert.equal(flow.terminalOutro(tracks), 1);
+    assert.equal(JSON.stringify(tracks), original, 'tail matching never mutates the source');
+    tracks[1].effectValue = { type: 'to', alpha: 1, time: 5000 };
+    assert.equal(flow.terminalDialogue(tracks, 0), true);
+});
+
+test('only a full-screen opaque black rectangle and its pure alpha tween qualify', () => {
+    const targets = [{ color: 'ffffff' }, { color: '000001' }, { alpha: 0.5 }, { width: 1135 },
+        { height: 639 }, { type: 'circle' }, { x: 1 }, { width: Infinity }];
+    const values = [{ type: 'from', alpha: 0.5 }, { type: 'to', alpha: 0 }, { x: 2 },
+        { scale: 0.5 }, { time: -1 }];
+    for (const target of targets) {
+        const tracks = rectangleTail(); Object.assign(tracks[1].effectTarget, target);
+        assert.equal(flow.terminalDialogue(tracks, 0), false, JSON.stringify(target));
+        assert.equal(flow.terminalOutro(tracks), -1);
+    }
+    for (const value of values) {
+        const tracks = rectangleTail(); Object.assign(tracks[1].effectValue, value);
+        assert.equal(flow.terminalDialogue(tracks, 0), false, JSON.stringify(value));
+    }
+});
+
+test('rectangle tail cannot swallow sounds, movies, new poses, non-off still commands or later dialogue', () => {
+    const additions = [{ voice: 'voice' }, { se: 'sound' }, { bgm: 'new-bgm' }, { movie: 'movie' },
+        { charAnim1: 'happy' }, { text: 'more' }, { select: 'choice' }, { bg: '00001' }];
+    for (const addition of additions) {
+        const tracks = rectangleTail(); Object.assign(tracks[1], addition);
+        assert.equal(flow.terminalDialogue(tracks, 0), false, JSON.stringify(addition));
+    }
+    const wrongStill = rectangleTail(); wrongStill[2].stillCtrl = 'on';
+    assert.equal(flow.terminalDialogue(wrongStill, 0), false);
+    const more = rectangleTail(); more.push({ text: 'more' });
+    assert.equal(flow.terminalDialogue(more, 0), false);
+    assert.equal(flow.terminalOutro(more), -1, 'intermediate black rectangles remain');
+});
+
+test('rectangle removal must target the same fresh label and cannot transform or reveal other story actions', () => {
+    for (const change of [{ effectLabel: 'white' }, { effectValue: { type: 'to', alpha: 0, x: 40 } },
+        { effectTarget: { type: 'rect', color: 'ffffff' } }]) {
+        const tracks = rectangleTail(); Object.assign(tracks[3], change);
+        assert.equal(flow.terminalDialogue(tracks, 0), false);
+    }
+    const reused = rectangleTail();
+    reused.unshift({ effectLabel: 'black', effectTarget: { type: 'rect', color: 'ffffff' }, effectValue: { type: 'from', alpha: 0 } });
+    assert.equal(flow.terminalDialogue(reused, 1), false, 'EffectLayer ignores a redeclared target, so uncertain labels are preserved');
+    const lateRemoval = rectangleTail(); [lateRemoval[2], lateRemoval[3]] = [lateRemoval[3], lateRemoval[2]];
+    assert.equal(flow.terminalDialogue(lateRemoval, 0), false, 'after uncovering the scene, a removal is not proven silent cleanup');
+});
+
+test('rectangle tail follows the selected route, rejects loops and preserves unrelated silent pauses', () => {
+    const tracks = rectangleTail(); tracks[1].label = 'outro';
+    tracks.splice(1, 0, { text: 'another branch' });
+    assert.equal(flow.terminalDialogue(tracks, 0, 'outro'), true);
+    assert.equal(flow.terminalDialogue(tracks, 0), false);
+    tracks.at(-1).nextLabel = 'outro';
+    assert.equal(flow.terminalDialogue(tracks, 0, 'outro'), false);
+    const pause = rectangleTail(); pause.splice(1, 0, { textFrame: 'off', waitType: 'time', waitTime: 1000 });
+    assert.equal(flow.terminalDialogue(pause, 0), false, 'pre-outro silence is not assumed disposable');
+});

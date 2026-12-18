@@ -1258,12 +1258,49 @@
     }
 
     function cardImplementationStatus(row, now = Date.now()) {
+        if (row.officialScenarioConfirmed === false) return 'pending';
         if (Date.parse(row.cardReleaseAt || '') > now) return 'missing';
         if (row.staticCardVerification === 'verified') return 'available';
         if (row.staticCardStatus === 'missing' || row.updateKind === 'preload') return 'missing';
         // Legacy pageImplementationStatus/available and local synced flags
         // alone are not evidence. Only the server verifies the actual bytes.
         return 'pending';
+    }
+
+    // Match the server's 20-minute active-listener window. Metadata receipts
+    // and catalogue checks are not observations of the official scenario list.
+    function monitorCheckStatus(data, now = Date.now(), requestedAt = 0) {
+        const listener = data.listenerStatus || {};
+        const fullAt = Date.parse(data.lastFullObservationAt || '');
+        const failed = ['webpack-missed', 'asset-map-missing', 'empty-asset-map', 'scan-error', 'local-http-error'].includes(listener.stage);
+        const failureAt = Date.parse(listener.reportedAt || '');
+        const ttl = 20 * 60 * 1000;
+        const old = stamp => now - stamp > ttl || stamp > now + 60000;
+        let official;
+        const requestSecond = Math.floor(requestedAt / 1000) * 1000;
+        if (failed && !(fullAt > failureAt) && (!requestedAt || failureAt >= requestSecond)) official = 'failed';
+        else if (listener.stage === 'inventory-waiting' && Number.isFinite(failureAt) && !old(failureAt)
+            && !(fullAt > failureAt) && (!requestedAt || failureAt >= requestSecond)) official = 'waiting';
+        // The server stamps seconds; equal seconds cannot prove this is a new receipt.
+        else if (requestedAt && !(fullAt > requestSecond)) official = old(requestedAt) ? 'stale' : 'waiting';
+        else if (Number.isFinite(fullAt)) official = old(fullAt) ? 'stale' : 'fresh';
+        else if (data.lastObservedAt && old(Date.parse(data.lastObservedAt))) official = 'stale';
+        else official = 'unconfirmed';
+
+        const enrichment = data.enrichmentStatus || {};
+        const checkedAt = enrichment.reportedAt || data.lastEnrichmentAt || '';
+        // Older snapshots could report "complete" even when individual cards failed.
+        const catalog = data.enrichmentRunning ? 'running' : enrichment.state === 'error' ? 'error'
+            : enrichment.state === 'partial' || enrichment.errors?.length ? 'partial'
+            : enrichment.state === 'complete' ? 'complete' : 'unchecked';
+        const catalogStale = Boolean(checkedAt && old(Date.parse(checkedAt)));
+        return { official, catalog, checkedAt, catalogStale };
+    }
+
+    function localWorkshopPort(location) {
+        if (!location || location.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(location.hostname)) return '';
+        const port = String(location.port || '80');
+        return /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535 ? String(Number(port)) : '';
     }
 
     function extractMetadataFromApi(path, body) {
@@ -1314,6 +1351,8 @@
         extractCardResources,
         applyImplementationStatus,
         cardImplementationStatus,
+        monitorCheckStatus,
+        localWorkshopPort,
         extractMetadataFromApi,
         displayLine,
     };

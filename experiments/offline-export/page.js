@@ -5,6 +5,83 @@
 const proof = window.proof = { events: [], sounds: [], snapshots: [], endedAt: null, frame: 0 };
 proof.soundInstances = [];
 const time = () => exportOffline ? exportClock.ms / 1000 : (exportNative.now() - proof.startedAt) / 1000;
+// Validate what the text layer actually sent to the renderer. The track event
+// contains the complete script even while the typewriter is showing a prefix.
+// No pixel readback, GPU sync, OCR or second decoding pass.
+class DialogueFrameCheck {
+    constructor(tracks, preview = false) {
+        this.current = null;
+        // A failure threshold, not an extra delay. AUTO already waits 800 ms.
+        this.minimum = 12;
+        // Require every ordinary source page even for identical or ID-less
+        // lines. Nonlinear stories and previews check only visited pages.
+        this.linear = !preview && Array.isArray(tracks)
+            && !tracks.some(t => t.select || t.nextLabel || t.command === 'conditional_jump')
+            ? tracks.flatMap((t,i) => t.text && !this.exemption(t) ? [i] : []) : null;
+        this.report = { version: 2, checked: 0, complete: [], exempt: {}, failure: null,
+            minimumFrames: this.minimum, expectedPages: this.linear?.length ?? null };
+    }
+    exemption(track) {
+        const ctrl = track.textCtrl || 'p';
+        // autoWaitTime alone still describes an ordinary readable page.
+        return track.textFrame === 'off' ? 'hidden' : track.waitType ? 'timed'
+            : track.movie || track.gameEventCommunicationMovie ? 'movie' : track.select ? 'choice'
+            : ctrl !== 'p' && ctrl !== 'l' ? 'inline-control' : null;
+    }
+    checkOrder(index, frame) {
+        if (!this.linear) return;
+        const expected = this.linear[this.report.checked] ?? null;
+        if (expected === index) return;
+        this.report.failure = { code: 'DIALOGUE_INCOMPLETE', expectedIndex: expected, actualIndex: index, frame };
+        throw new Error('DIALOGUE_INCOMPLETE：直线剧情对白顺序不符，预期轨道下标 '
+            + (expected ?? '结束') + '，实际 ' + (index ?? '结束') + '，' + (frame / 60).toFixed(3) + ' 秒');
+    }
+    enter(track, index, frame, dialogue) {
+        if (!track.text) return;
+        const exempt = this.exemption(track);
+        if (exempt) { this.report.exempt[exempt] = (this.report.exempt[exempt] || 0) + 1; return; }
+        this.checkOrder(index, frame);
+        this.report.checked++;
+        this.current = { index, id: track.id ?? null, start: frame, full: null,
+            before: dialogue?._textPlayer?._segmentId, last: null, consecutive: 0,
+            expected: OfflineTextFilter.normalize(track.text).replace(/\r\n?/g, '\n') };
+    }
+    visible(body) {
+        return body && body.visible !== false && body.worldVisible !== false && body.renderable !== false
+            && (body.worldAlpha ?? 1) > 0 && (body.alpha ?? 1) > 0;
+    }
+    rendered(dialogue, frame) {
+        const c = this.current;
+        if (!c || c.full !== null || dialogue.playing) return;
+        const writer = dialogue._textPlayer, body = dialogue._textObj;
+        if (!writer || !this.visible(body) || (c.before != null && writer._segmentId === c.before)) return;
+        // The previous control may append another line or segment to the same
+        // PIXI.Text: compare both the whole displayed string and this segment.
+        if (body.text !== writer.content || writer.content.slice(writer._segmentStart) !== c.expected) return;
+        if (c.last === frame) return;
+        c.consecutive = c.last === frame - 1 ? c.consecutive + 1 : 1;
+        c.last = frame;
+        if (c.consecutive >= this.minimum) c.full = frame - this.minimum + 1;
+    }
+    leave(dialogue, frame) {
+        const c = this.current;
+        if (!c) return;
+        if (c.full === null) {
+            const body = dialogue._textObj, writer = dialogue._textPlayer;
+            const shown = dialogue._pendingPlay || !this.visible(body)
+                ? '' : String(body.text ?? '').slice(writer?._segmentStart ?? 0);
+            const failure = this.report.failure = { code: 'DIALOGUE_INCOMPLETE', index: c.index, id: c.id,
+                enteredFrame: c.start, exitFrame: frame, expected: c.expected, shown, playing: !!dialogue.playing,
+                consecutive: c.consecutive };
+            const brief = s => JSON.stringify(s.length > 96 ? s.slice(0, 95) + '…' : s);
+            throw new Error('DIALOGUE_INCOMPLETE：对白未连续完整显示 ' + this.minimum + ' 帧即换句；轨道下标 ' + c.index
+                + (c.id ? '（ID ' + c.id + '）' : '') + '，' + (c.start / 60).toFixed(3) + '–'
+                + (frame / 60).toFixed(3) + ' 秒；预期 ' + brief(failure.expected) + '，切走前实显 ' + brief(shown));
+        }
+        this.report.complete.push({ index: c.index, id: c.id, enteredFrame: c.start, fullFrame: c.full, exitFrame: frame });
+        this.current = null;
+    }
+}
 const manifest = () => {
     const converter = new AdvResourceConverter();
     const tracks = converter.convertResourcePaths(proof.raw);
@@ -162,6 +239,7 @@ proof.prepare = async (audioMetadata, movieMetadata = {}) => {
     proof.audioMetadata = audioMetadata;
     proof.movieMetadata = movieMetadata;
     proof.player = new AdvPlayer(proof.app, {});
+    OfflineTextFilter.install(proof.player);
     if (exportOffline) {
         const old = proof.player._movieLayer;
         const parent = old.stageObj.parent;
@@ -174,6 +252,7 @@ proof.prepare = async (audioMetadata, movieMetadata = {}) => {
     console.log('[proof] Player constructed');
     proof.app.stage.addChild(proof.player.stageObj);
     proof.tracks = new AdvResourceConverter().convertResourcePaths(proof.raw);
+    proof.dialogueCheck = exportOffline ? new DialogueFrameCheck(proof.raw, proof.options.branchPreview) : null;
     proof.installFlow();
     if (!exportOffline) {
         // Observe real PIXI/WebAudio end events without recording the desktop output.
@@ -201,7 +280,8 @@ proof.prepare = async (audioMetadata, movieMetadata = {}) => {
     console.log('[proof] First render complete');
     return { width: proof.app.view.width, height: proof.app.view.height,
         renderer: proof.app.renderer.type, resources: Object.keys(loader.resources).length,
-        language: proof.options.language || 'ja', fonts: { dialogue: [...USED_FONT], speaker: [...USED_FONT_SPEAKER], ui: [...USED_FONT_UI] } };
+        language: proof.options.language || 'ja', textFilter: OfflineTextFilter.version,
+        fonts: { dialogue: [...USED_FONT], speaker: [...USED_FONT_SPEAKER], ui: [...USED_FONT_UI] } };
 };
 proof.installFlow = () => {
     const forward = proof.player._forward;
@@ -224,6 +304,7 @@ proof.installFlow = () => {
     const original = proof.player._playTrack;
     proof.player._playTrack = function (track) {
         if (proof.ending || proof.endedAt != null) return;
+        proof.dialogueCheck?.leave(this._scenarioPlayer, proof.frame);
         const index = this._trackManager.currentIndex;
         if (index === proof.outroIndex && proof.choiceNumber >= proof.choiceCount) {
             proof.complete('terminal-black-outro-omitted');
@@ -240,6 +321,7 @@ proof.installFlow = () => {
         if (proof.progressNodes.has(index)) proof.progressSeen.add(index);
         proof.events.push({ kind: 'track', time: time(), index: this._trackManager.currentIndex,
             id: track.id || null, text: track.text || '' });
+        if (proof.captureStartFrame != null) proof.dialogueCheck?.enter(track, index, proof.frame, this._scenarioPlayer);
         return original.call(this, track);
     };
     proof.player.on('end', () => {
@@ -273,10 +355,21 @@ proof.advanceEnding = () => {
         proof.events.push({ kind: 'ending-hold-start', time: time(), index: ending.index,
             seconds: proof.options.endHoldSeconds, reason: ending.reason });
     }
-    if (time() >= ending.deadline - 1e-7) proof.complete(ending.reason);
+    if (time() >= ending.deadline - 1e-7) {
+        // A zero hold can finish on the exact step the typewriter emits 'end'.
+        // The done frame is not encoded. Allow a bounded final read window,
+        // never an indefinite exemption for text that failed to appear.
+        if (proof.dialogueCheck?.current?.full === null) {
+            ending.lastTextFrame ??= proof.frame;
+            if (proof.frame - ending.lastTextFrame < proof.dialogueCheck.minimum) return;
+        }
+        proof.complete(ending.reason);
+    }
 };
 proof.complete = reason => {
     if (proof.endedAt != null) return;
+    proof.dialogueCheck?.leave(proof.player._scenarioPlayer, proof.frame);
+    proof.dialogueCheck?.checkOrder(null, proof.frame);
     proof.endedAt = time();
     proof.completeReason = reason;
     proof.player.pause();
@@ -369,11 +462,16 @@ proof.step = async (frame, capture = true) => {
     proof.advanceChoices();
     proof.advanceEnding();
     proof.app.renderer.render(proof.app.stage);
+    proof.dialogueCheck?.rendered(proof.player._scenarioPlayer, frame);
     proof.soundInstances.forEach(s => {
         if (!s.stopped) proof.recordGain(s.record.gains, time(), s.volume);
     });
     proof.captureSnapshot();
-    if (proof.player._fatalError) throw new Error(JSON.stringify(proof.player._fatalError));
+    // JSON.stringify(Error) loses the error message, including the row ID.
+    if (proof.player._fatalError) {
+        const fatal = proof.player._fatalError;
+        throw new Error([fatal.message, fatal.err?.message || fatal.err].filter(Boolean).join(': '));
+    }
     if (proof.asyncError) throw new Error(proof.asyncError);
     return { done: proof.endedAt != null, captureStartFrame: proof.captureStartFrame,
         storyCompleted: proof.progressSeen?.size || 0, storyTotal: proof.progressNodes?.size || 0,
@@ -462,6 +560,7 @@ proof.releaseVisuals = () => {
     proof.soundInstances = [];
 };
 proof.report = () => ({ events: proof.events, sounds: proof.sounds, snapshots: proof.snapshots,
+    dialogueCheck: proof.dialogueCheck?.report || null,
     movies: proof.movies || [],
     frame: proof.frame, endedAt: proof.endedAt, completeReason: proof.completeReason, ending: proof.ending,
     captureStartFrame: proof.captureStartFrame, options: proof.options,

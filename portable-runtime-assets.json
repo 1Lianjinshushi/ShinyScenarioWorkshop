@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "description": "Files required by the portable player before scenario-specific resources are fetched. Scenario assets use the local cache first and fetch only missing files.",
   "files": [
     "fonts/FOT-HummingPro-B.OTF",
@@ -15,11 +15,15 @@
     "assets/images/ui/init/parts_pop.png",
     "assets/images/event/text_frame/001.png",
     "assets/images/event/text_frame/002.png",
+    "assets/images/event/text_frame/0022.png",
     "assets/images/event/text_frame/003.png",
+    "assets/images/event/text_frame/004.png",
     "assets/images/event/text_frame/016.png",
     "assets/images/event/log_text_frame/001.png",
     "assets/images/event/log_text_frame/002.png",
+    "assets/images/event/log_text_frame/0022.png",
     "assets/images/event/log_text_frame/003.png",
+    "assets/images/event/log_text_frame/004.png",
     "assets/images/event/log_text_frame/016.png",
     "assets/images/event/select_frame/001.png",
     "assets/images/event/select_frame/002.png",

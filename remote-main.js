@@ -689,6 +689,7 @@ async function startScenarioPlayer(eventType, eventId, language) {
                 eventType,
                 eventId,
                 csvText: translationCsvText,
+                sourceTracks: source.tracks,
                 exportWorkflow: editWorkflow,
                 advPlayer,
             });

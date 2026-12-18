@@ -6,6 +6,10 @@
     const note = document.getElementById('game-update-note');
     const list = document.getElementById('game-update-list');
     const refreshButton = document.getElementById('game-update-refresh');
+    const checkLink = document.getElementById('game-update-check');
+    const catalogNote = document.getElementById('game-update-catalog-status');
+    const cardDiscovery = document.getElementById('game-update-card-discovery');
+    let discoverySignature = '';
     const acknowledgeButton = document.getElementById('game-update-acknowledge');
     const rebuildLabelsButton = document.getElementById('game-update-rebuild-labels');
     const portableSnapshotMode = Boolean(globalThis.SSV_PORTABLE_LIBRARY_SNAPSHOT);
@@ -15,6 +19,13 @@
     let lastExpandedRoot = null;
     let lastTreeSignature = '';
     let monitorVisible = typeof IntersectionObserver !== 'function';
+    let loadPromise = null;
+    let checkRequestedAt = 0;
+    let catalogRequestPending = false;
+    let catalogRequestError = '';
+    let catalogAcceptedAt = 0;
+    let lastMonitorData = null;
+    const cardResources = window.GameCardResources.create({ container: list, onReady: () => load(), portable: portableSnapshotMode });
     const collapseAllButton = document.createElement('button');
     collapseAllButton.type = 'button';
     collapseAllButton.className = 'monitor-collapse-float';
@@ -101,6 +112,10 @@
     function implementationMarkup(node) {
         if (!node || !['produce-card', 'support-card', 'game-event'].includes(node.category)) return '';
         const rows = Array.isArray(node.children) ? node.children : [];
+        const candidates = rows.filter(row => row.officialScenarioConfirmed === false).length;
+        const provenance = candidates ? statusChipMarkup({ label: '公开目录', text: candidates === rows.length
+            ? '候选 · 待页游确认' : `${candidates} 话待页游确认`, tone: 'pending' }) : '';
+        if (candidates && candidates === rows.length) return provenance;
         const statuses = rows.map(row => node.category === 'game-event'
             ? row.activityImplementationStatus || (row.updateKind === 'preload' ? 'missing' : 'pending')
             : core.cardImplementationStatus(row));
@@ -108,23 +123,25 @@
         const unimplemented = statuses.some(status => status === 'missing');
         const status = implemented ? '已实装' : unimplemented ? '未实装' : '待检测';
         const tone = implemented ? 'good' : unimplemented ? 'missing' : 'pending';
-        return statusChipMarkup({ label: '页游实装状态', text: status, tone });
+        return provenance + statusChipMarkup({ label: '页游实装状态', text: status, tone });
     }
 
     function childMarkup(row) {
-        const source = row.storyTitle
+        const source = row.officialScenarioConfirmed === false
+            ? '公开目录候选（shinycolors.moe）· 尚未经页游剧情清单确认'
+            : row.storyTitle
             ? row.metadataSource === 'official-game-api'
                 ? '名称已由页游主数据补齐'
                 : '名称已由 shinycolors.moe 自动补齐'
             : `${row.categoryLabel || '剧情'} · 根据资源编号自动分类`;
         const isCard = row.eventType === 'produce_events' && /^[23]\d{8}$/.test(String(row.eventId || ''));
-        const changeText = row.implementationChanges
+        const changeText = row.implementationChanges && row.officialScenarioConfirmed !== false
             ? ` · 本次更新：${isCard ? '卡片资料或页游实装状态变更' : row.implementationChanges}`
             : '';
         return `<article class="monitor-row monitor-child${row.unread ? ' unread' : ''}" data-event-type="${escapeHtml(row.eventType)}" data-event-id="${escapeHtml(row.eventId)}">
             <div class="monitor-copy">
                 <strong>${escapeHtml(core.childDisplayLine(row))}</strong>
-                <span>${escapeHtml(source)} · 首次发现 ${escapeHtml(localTime(row.firstSeenAt))}${escapeHtml(changeText)}</span>
+                <span>${row.officialScenarioConfirmed === true ? '页游剧情清单已确认 · ' : ''}${escapeHtml(source)} · 首次发现 ${escapeHtml(localTime(row.firstSeenAt))}${escapeHtml(changeText)}</span>
             </div>
             <button class="monitor-use" type="button">填入工坊</button>
         </article>`;
@@ -183,6 +200,10 @@
                 throw new Error(body.error || `HTTP ${response.status}`);
             }
             const blob = await response.blob();
+            // A proxy/error page may arrive with HTTP 200; it is not a text pack.
+            const header = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+            if (header[0] !== 0x50 || header[1] !== 0x4b || header[2] !== 3 || header[3] !== 4)
+                throw new Error('服务未返回有效的剧情 ZIP，请重新检查。');
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
@@ -193,6 +214,7 @@
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             note.textContent = `已导出 ${node.label}：${eventIds.length} 份 CSV；文件内已按每话标题自动命名。`;
         } catch (error) {
+            globalThis.SSVFeedbackCapture?.record('text-pack', 'SSV-TXT-ZIP', 'zip');
             note.textContent = `整组 CSV 导出失败：${error.message}`;
         } finally {
             button.disabled = false;
@@ -202,8 +224,9 @@
 
     function groupExportMarkup(node) {
         if (!node.trainingGroup && !['produce-card', 'support-card', 'game-event', 'special'].includes(node.category)) return '';
+        const candidate = node.children.some(row => row.officialScenarioConfirmed === false);
         return `<div class="monitor-group-actions">
-            <span>整组操作会抓取当前分组全部日文剧情，并生成可直接翻译／回灌的 CSV。</span>
+            <span>${candidate ? '本组含公开目录候选；页游剧情尚未全部确认，整组 CSV 可能暂时无法取得。' : '整组操作会抓取当前分组全部日文剧情，并生成可直接翻译／回灌的 CSV。'}</span>
             <button class="monitor-group-export" type="button">获取整组 CSV（ZIP）</button>
         </div>`;
     }
@@ -211,82 +234,6 @@
     function bindGroupExport(container, node) {
         const button = container.querySelector('.monitor-group-export');
         if (button) button.addEventListener('click', () => exportScenarioGroup(node, button));
-    }
-
-    function cardResourceMarkup(node) {
-        if (!['produce-card', 'support-card'].includes(node.category)) return '';
-        const row = (node.children || []).find(item => item.cardId) || {};
-        const cardId = String(row.cardId || '');
-        if (!cardId) {
-            return `<section class="monitor-card-resources pending">
-                <strong>本卡资源</strong><span>尚未取得卡资源 ID；剧情仍可先行翻译。</span>
-            </section>`;
-        }
-        const produce = node.category === 'produce-card';
-        const staticPath = String(row.staticCardPath || (produce
-            ? `images/content/idols/card/${cardId}.jpg`
-            : `images/content/support_idols/card/${cardId}.jpg`));
-        const staticUrl = row.staticCardSyncStatus === 'synced'
-            ? `./assets/${staticPath}` : `https://cf-static.shinycolors.moe/${staticPath}`;
-        const dynamicPath = produce
-            ? String(row.dynamicCardPath || `movies/idols/card/${cardId}.mp4`) : '';
-        const dynamicUrl = dynamicPath ? (row.dynamicCardSyncStatus === 'synced'
-            ? `./assets/${dynamicPath}` : `https://cf-static.shinycolors.moe/${dynamicPath}`) : '';
-        const staticStatus = row.staticCardSyncStatus === 'synced'
-            ? '已匹配并缓存到本地'
-            : row.staticCardSyncStatus === 'failed' ? '官方文件尚未下载成功；镜像可见不代表本地已缓存'
-                : ['available', 'listed'].includes(row.staticCardStatus) ? '已知逻辑路径；等待官方文件下载校验' : '页游资源待检测';
-        const dynamicStatus = row.dynamicCardSyncStatus === 'synced'
-            ? '已载入本地 MP4'
-            : row.dynamicCardStatus === 'available' ? '页游资源已匹配；不后台下载' : '页游资源待检测';
-        const movie = produce ? `<div class="monitor-card-resource" data-resource-kind="produce-movie" data-resource-path="${escapeHtml(dynamicPath)}">
-            <div><b>动态卡图 MP4</b><span>${escapeHtml(dynamicStatus)}</span></div>
-            <div class="monitor-card-resource-actions">
-                    <a class="button-link" href="${escapeHtml(dynamicUrl)}" target="_blank" rel="noopener noreferrer">${row.dynamicCardSyncStatus === 'synced' ? '打开本地 MP4' : '查看资源站 MP4（镜像）'}</a>
-                <label class="monitor-resource-upload"><input type="file" accept=".mp4,video/mp4"><span>${row.dynamicCardSyncStatus === 'synced' ? '替换本地 MP4' : '载入本地 MP4'}</span></label>
-            </div>
-        </div>` : '';
-        return `<section class="monitor-card-resources" data-card-id="${escapeHtml(cardId)}">
-            <div class="monitor-card-resource-heading"><strong>本卡资源</strong><code>${escapeHtml(cardId)}</code></div>
-            <div class="monitor-card-resource" data-resource-kind="${produce ? 'produce-still' : 'support-still'}" data-resource-path="${escapeHtml(staticPath)}">
-                <div><b>静态卡图 JPG</b><span>${escapeHtml(staticStatus)}</span></div>
-                <div class="monitor-card-resource-actions">
-                    <a class="button-link" href="${escapeHtml(staticUrl)}" target="_blank" rel="noopener noreferrer">${row.staticCardSyncStatus === 'synced' ? '打开本地卡图' : '查看资源站卡图（镜像）'}</a>
-                </div>
-            </div>${movie}
-        </section>`;
-    }
-
-    function bindCardResourceActions(container) {
-        container.querySelectorAll('.monitor-resource-upload input').forEach(input => {
-            input.addEventListener('change', async () => {
-                const file = input.files && input.files[0];
-                const resource = input.closest('.monitor-card-resource');
-                const path = resource && resource.dataset.resourcePath || '';
-                const label = input.nextElementSibling;
-                if (!file || !path) return;
-                const previous = label.textContent;
-                input.disabled = true;
-                label.textContent = '正在载入…';
-                try {
-                    if (!/\.mp4$/i.test(file.name) && file.type !== 'video/mp4') throw new Error('请选择 MP4 文件');
-                    if (!file.size || file.size > 120 * 1024 * 1024) throw new Error('MP4 必须小于 120 MB');
-                    const response = await fetch(`./api/cache-resource?path=${encodeURIComponent(path)}`, {
-                        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
-                    });
-                    const result = await response.json().catch(() => ({}));
-                    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-                    label.textContent = '已载入本地 MP4';
-                    note.textContent = `动态卡图已保存到 assets/${path}；播放和直出会优先使用该文件。`;
-                } catch (error) {
-                    label.textContent = previous;
-                    note.textContent = `动态卡图载入失败：${error.message}`;
-                } finally {
-                    input.disabled = false;
-                    input.value = '';
-                }
-            });
-        });
     }
 
     function countText(node) {
@@ -337,11 +284,12 @@
                 const childContainer = details.querySelector(':scope > .monitor-tree-children');
                 const depth = Number(details.dataset.depth || 0) + 1;
                 if (node.kind === 'scenario-group') {
-                    childContainer.innerHTML = cardResourceMarkup(node) + groupExportMarkup(node)
+                    const confirmed = node.children.filter(row => row.officialScenarioConfirmed !== false);
+                    childContainer.innerHTML = (confirmed.length ? cardResources.markup({ ...node, children: confirmed }) : '') + groupExportMarkup(node)
                         + node.children.map(row => childMarkup(row)).join('');
                     bindUseButtons(childContainer);
                     bindGroupExport(childContainer, node);
-                    bindCardResourceActions(childContainer);
+                    cardResources.bind(childContainer);
                 } else {
                     childContainer.innerHTML = node.children.length
                         ? node.children.map(child => treeMarkup(child, depth, openKeys)).join('')
@@ -367,13 +315,14 @@
     function contentSignature(data, rows) {
         const stableRows = rows.map(row => [
             row.eventType || '', row.eventId || '', Boolean(row.unread),
-            row.updateDetectedAt || '', row.updateKind || '',
+            row.updateDetectedAt || '', row.updateKind || '', row.officialScenarioConfirmed ?? null, row.metadataSource || '',
             row.cardName || '', row.storyTitle || '', row.activityLabel || '',
             row.pageImplementationStatus || '', row.activityImplementationStatus || '',
             row.cardId || '', row.staticCardStatus || '', row.dynamicCardStatus || '',
             row.staticCardVerification || '', row.cardReleaseAt || '',
             row.staticCardSyncStatus || '', row.dynamicCardSyncStatus || '',
             row.staticCardSaved || '', row.dynamicCardSaved || '',
+            row.staticCardSource || '', row.dynamicCardSource || '',
         ]);
         return JSON.stringify({
             initialized: Boolean(data.initialized),
@@ -381,38 +330,91 @@
         });
     }
 
-    function render(data) {
+    function renderMonitorStatus(data) {
         const unread = Number(data.unreadCount || 0);
         const total = Number(data.totalCount || 0);
         const listener = data.listenerStatus || {};
-        const failureStages = new Set(['webpack-missed', 'asset-map-missing', 'empty-asset-map', 'scan-error', 'local-http-error']);
-        badge.textContent = data.initialized
-            ? `${unread} 条未读 / ${total} 条已知`
-            : portableSnapshotMode
-                ? '资源库快照尚未建立'
-            : listener.stage
-                ? (failureStages.has(listener.stage) ? '监听遇到问题' : '脚本已连接')
-                : '尚未建立基线';
-        badge.className = `badge${unread || failureStages.has(listener.stage) ? ' warn' : data.initialized || listener.stage ? ' good' : ''}`;
         acknowledgeButton.disabled = unread === 0;
-        const listenerText = listener.message
-            ? `监听状态：${listener.message}（脚本 ${listener.scriptVersion || '未知版本'}，${localTime(listener.reportedAt)}）`
-            : '';
-        const enrichment = data.enrichmentStatus || {};
-        const enrichmentText = data.lastEnrichmentAt
-            ? `　名称资料检查：${localTime(data.lastEnrichmentAt)}，${Number(enrichment.updatedStories || 0)} 条剧情已核对；只补卡名和单话标题，不会后台下载卡图或视频。`
-            : '';
-        note.textContent = portableSnapshotMode
-            ? data.initialized
-                ? `便携包内置资源库快照：${localTime(data.lastObservedAt)}　资源版本：${data.assetVersion || '未报告'}。本包不含页游监听脚本；刷新列表只读取包内现有记录。${enrichmentText}`
-                : '本便携包不含页游监听脚本，当前也没有可读取的资源库快照。'
-            : data.initialized
-                ? `最近完整同步：${localTime(data.lastObservedAt)}　资源版本：${data.assetVersion || '未报告'}。每分钟查资源版本，每 10 分钟完整同步；北京时间 23:00～23:05 短间隔复查待下载静态图。已匹配卡 ID 无须打开卡剧情，新卡图发现及缓存完成分别提醒。页游标签不能被浏览器休眠或丢弃。${enrichmentText}`
-                : listenerText || '安装／更新监听脚本后，只需刷新一次已登录的页游。脚本会被动读取资源清单，并结合公开主数据补全卡名与剧情标题；它不主动调用页游认证接口。首次扫描只建立基线，不会把已有剧情全部报成更新。';
+        const counts = `${unread} 条未读 / ${total} 条记录`;
+        if (portableSnapshotMode) {
+            badge.textContent = data.initialized || total ? counts : '资源库快照尚未建立';
+            badge.className = unread ? 'badge warn' : 'badge';
+            note.textContent = data.initialized || total
+                ? `便携包内置资源库快照：${localTime(data.lastObservedAt)}。刷新列表只读取包内现有记录。`
+                : '当前便携包没有可读取的资源库快照。';
+            if (catalogNote) catalogNote.hidden = true;
+            return;
+        }
+        const status = core.monitorCheckStatus(data, Date.now(), checkRequestedAt);
+        const officialText = {
+            fresh: '页游清单已回传', stale: '页游清单已过期', failed: '页游检查失败',
+            waiting: '等待本次页游回传', unconfirmed: '尚无完整清单回执',
+        }[status.official];
+        const officialHint = {
+            fresh: '', stale: '超过 20 分钟未收到新的完整清单；这不代表没有更新。',
+            failed: '本次未能确认完整清单已同步。', waiting: '打开页游不等于已同步。',
+            unconfirmed: '请在已登录的页游 HOME 启用监听脚本。',
+        }[status.official];
+        const fullAt = data.lastFullObservationAt ? `最近完整回传：${localTime(data.lastFullObservationAt)}。`
+            : data.lastObservedAt ? `历史回传：${localTime(data.lastObservedAt)}（不能据此确认是完整清单）。` : '';
+        const listenerText = listener.message ? `监听：${listener.message}（${localTime(listener.reportedAt)}，脚本 ${listener.scriptVersion || '未知版本'}）。` : '';
+        badge.textContent = `${officialText} · ${counts}`;
+        const catalogProblem = ['partial', 'error'].includes(status.catalog) || catalogRequestError;
+        badge.className = status.official !== 'fresh' || unread || catalogProblem ? 'badge warn' : 'badge good';
+        note.textContent = `${officialText}。${officialHint}${fullAt}${listenerText}${data.assetVersion ? '资源版本：' + data.assetVersion + '。' : ''}`;
+        if (!catalogNote) return;
+        const result = data.enrichmentStatus || {};
+        const when = status.checkedAt ? `（${localTime(status.checkedAt)}${status.catalogStale ? '，历史结果' : ''}）` : '';
+        const resultCounts = `检查 ${Number(result.checkedCards || 0)} 张卡、${Number(result.updatedStories || 0)} 话；新增 ${Number(result.newCandidates || 0)} 话候选。`;
+        const waitingForCatalog = catalogAcceptedAt && !(Date.parse(status.checkedAt) >= Math.floor(catalogAcceptedAt / 1000) * 1000);
+        let catalogText;
+        if (catalogRequestPending) catalogText = '正在向本地工坊提交目录检查。';
+        else if (status.catalog === 'running') catalogText = '目录核对中，尚未收到本次结果；列表每 30 秒自动读取。';
+        else if (waitingForCatalog) catalogText = '已受理检查，尚无本次结果；列表每 30 秒自动读取。';
+        else if (status.catalog === 'error') catalogText = `检查失败${when}：${result.message || result.errors?.[0] || '未能读取目录'}。`;
+        else if (status.catalog === 'partial') catalogText = `仅部分完成${when}：${resultCounts}未能核对全部条目。`;
+        else if (status.catalog === 'complete') catalogText = `核对完成${when}：${resultCounts}`;
+        else catalogText = '尚无目录检查结果。';
+        const requestProblem = catalogRequestError ? `本次请求未取得受理回执：${catalogRequestError}。以下是服务端已有状态：` : '';
+        catalogNote.textContent = `公开目录（shinycolors.moe）：${requestProblem}${catalogText}目录候选不代表页游已实装。`;
+    }
+
+    function renderCardDiscovery(batch) {
+        if (!cardDiscovery) return;
+        const keys = Array.isArray(batch?.keys) ? batch.keys : [];
+        const signature = JSON.stringify([batch?.observedAt, keys]);
+        if (signature === discoverySignature) return;
+        discoverySignature = signature;
+        const groups = new Map();
+        for (const key of new Set(keys)) {
+            const m = /^(produce-still|support-still|produce-movie)\/(\d{10})$/.exec(key);
+            if (!m) continue;
+            if (!groups.has(m[2])) groups.set(m[2], []);
+            groups.get(m[2]).push(m[1] === 'produce-movie' ? '动态卡图 MP4' : '静态卡图');
+        }
+        cardDiscovery.hidden = !groups.size;
+        const ul = cardDiscovery.querySelector('ul');
+        ul.replaceChildren();
+        if (!groups.size) return;
+        cardDiscovery.querySelector('summary').textContent = `最近一次新增卡图路径 · ${groups.size} 张卡（${localTime(batch.observedAt)}）`;
+        for (const [id, kinds] of groups) {
+            const li = document.createElement('li');
+            li.textContent = `${core.CHARACTERS[id.slice(3, 6)]?.zh || '角色待确认'} · ${id} · ${kinds.join('＋')}`;
+            ul.appendChild(li);
+        }
+    }
+
+    function render(data) {
+        lastMonitorData = data;
+        renderCardDiscovery(data.lastCardResourceDiscovery);
+        renderMonitorStatus(data);
+        const unread = Number(data.unreadCount || 0);
+        const total = Number(data.totalCount || 0);
 
         const rows = applyLibraryLabels(data.items);
         const signature = contentSignature(data, rows);
         if (signature === lastTreeSignature && list.childElementCount) {
+            cardResources.repaint();
             syncCollapseAllButton();
             return;
         }
@@ -454,14 +456,49 @@
 
     async function load() {
         if (rebuildingLabels) return;
+        if (loadPromise) return loadPromise;
+        loadPromise = loadCurrentState();
+        try { await loadPromise; } finally { loadPromise = null; }
+    }
+
+    async function startCatalogCheck() {
+        // Keep the link's ordinary new-tab navigation. Only this explicit
+        // action submits a check; initial load, refresh and polling stay GETs.
+        if (portableSnapshotMode || catalogRequestPending) return;
+        checkRequestedAt = Date.now();
+        catalogAcceptedAt = 0;
+        catalogRequestPending = true;
+        catalogRequestError = '';
+        renderMonitorStatus(lastMonitorData || {});
+        try {
+            const response = await fetch('./api/game-update-catalog-check', {
+                method: 'POST', body: '', signal: AbortSignal.timeout(15000),
+            });
+            const receipt = await response.json().catch(() => null);
+            if ([404, 501].includes(response.status)) throw new Error('当前服务不支持独立目录检查；确认没有直出任务后，用新版工坊重新启动服务。');
+            if (!response.ok) throw new Error(receipt?.error || `HTTP ${response.status}`);
+            if (receipt?.started !== true && receipt?.running !== true) throw new Error('未返回已启动或进行中的检查');
+            catalogAcceptedAt = checkRequestedAt;
+        } catch (error) {
+            catalogRequestError = error.message || '请求失败';
+        } finally {
+            catalogRequestPending = false;
+            renderMonitorStatus(lastMonitorData || {});
+            void load();
+        }
+    }
+
+    async function loadCurrentState() {
         refreshButton.disabled = true;
         try {
+            await cardResources.sync();
             const [response, labelsResponse] = await Promise.all([
-                fetch('./api/game-update-monitor', { cache: 'no-store' }),
-                fetch('./api/scenario-library-labels', { cache: 'no-store' }).catch(() => null),
+                fetch('./api/game-update-monitor', { cache: 'no-store', signal: AbortSignal.timeout(20000) }),
+                fetch('./api/scenario-library-labels', { cache: 'no-store', signal: AbortSignal.timeout(20000) }).catch(() => null),
             ]);
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+            if (!Array.isArray(data.items)) throw new Error('资源库接口未返回有效的记录列表');
             if (labelsResponse && labelsResponse.ok) {
                 libraryLabels = await labelsResponse.json().catch(() => libraryLabels);
             }
@@ -469,7 +506,7 @@
         } catch (error) {
             badge.textContent = '监听接口不可用';
             badge.className = 'badge warn';
-            note.textContent = `请关闭旧服务器并重新运行 start-viewer.cmd：${error.message}`;
+            note.textContent = `暂时无法刷新资源库：${error.message}。请确认本地服务仍运行，再点“刷新列表”；不要为此中断正在直出的任务。`;
         } finally {
             refreshButton.disabled = false;
         }
@@ -520,6 +557,13 @@
         }
     }
 
+    if (checkLink && !portableSnapshotMode) {
+        const port = core.localWorkshopPort(window.location);
+        // A fragment is not included in the site's HTTP request. Pass only
+        // the port number, never the workshop URL, path or query string.
+        if (port) checkLink.hash = `ssv-workshop-port=${port}`;
+        checkLink.addEventListener('click', startCatalogCheck);
+    }
     refreshButton.addEventListener('click', load);
     acknowledgeButton.addEventListener('click', acknowledge);
     if (rebuildLabelsButton) rebuildLabelsButton.addEventListener('click', rebuildLibraryLabels);

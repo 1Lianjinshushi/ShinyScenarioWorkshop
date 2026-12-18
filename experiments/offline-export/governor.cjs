@@ -83,6 +83,7 @@ class Governor {
     }
     cancel() {
         this.cancelled = true;
+        this.manual?.cancel();
         this.memoryPause?.wake?.({ cancelled: true });
     }
     requestMemoryResume(requestId) {
@@ -177,6 +178,7 @@ class Governor {
     async checkpoint(phase, force = false) {
         this.phase = phase;
         if (this.cancelled) throw new Error('Export cancelled');
+        await this.manual?.checkpoint(phase);
         if (force || Date.now() - this.lastSample >= this.policy.sampleMs) await this.sample();
         if (this.current.action === 'pause') await this.pauseForMemory(phase, this.current.reason);
         if (this.current.action === 'abort') throw new Error(this.current.reason === 'disk-space'

@@ -10,7 +10,13 @@ class Schedule {
 
     register(fn, ms) {
         if (typeof fn !== 'function') return;
-        this._events.push({ fn, remaining: Math.max(0, ms || 0) });
+        const event = { fn, remaining: Math.max(0, ms || 0) };
+        this._events.push(event);
+        return () => {
+            event.cancelled = true;
+            const i = this._events.indexOf(event);
+            if (i >= 0) this._events.splice(i, 1);
+        };
     }
 
     cancelAll() {
@@ -18,8 +24,9 @@ class Schedule {
     }
 
     completeAll() {
-        while (this._events.length > 0) {
-            const event = this._events.shift();
+        // A callback can enter a new row. Never drain its fresh timers too.
+        for (const event of this._events.splice(0)) {
+            if (event.cancelled) continue;
             try {
                 event.fn();
             } catch (err) {
@@ -39,6 +46,7 @@ class Schedule {
             return true;
         });
         ready.forEach(e => {
+            if (e.cancelled) return;
             try {
                 e.fn();
             } catch (err) {

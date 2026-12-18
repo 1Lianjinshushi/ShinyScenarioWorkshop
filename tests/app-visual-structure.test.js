@@ -33,15 +33,15 @@ test('workshop has four independent workspace views and shared stable controls',
     assert.match(css, /\.fetch-grid\s*\{[^}]*border:/s);
     assert.match(css, /\.offline-export-panel\[open\]/);
     assert.match(css, /\.monitor-library\s*\{[^}]*border-top:/s);
-    assert.match(monitorApp, /function cardResourceMarkup\(node\)/);
-    assert.match(monitorApp, /载入本地 MP4/);
+    assert.match(monitorApp, /window\.GameCardResources\.create\(/);
+    assert.match(fs.readFileSync(path.join(root, 'scripts/GameCardResources.js'), 'utf8'), /accept="\.mp4,video\/mp4"/);
     assert.match(css, /\.monitor-card-resources\s*\{/);
 });
 
 test('workspace CSS and navigation are included in portable builds', () => {
     const builder = fs.readFileSync(path.join(root, 'build-portable.ps1'), 'utf8');
     assert.match(builder, /'app-workspace\.css'/);
-    assert.match(builder, /Copy-RequiredDirectory 'scripts'/);
+    assert.match(builder, /'WorkspaceNavigation\.js'/);
     assert.match(navigation, /data-help-fallback/);
     assert.match(navigation, /ssv\.workspace\.view\.v1/);
     assert.match(workspaceCss, /@media \(max-width: 800px\)/);
@@ -84,7 +84,10 @@ test('background export links to the FFmpeg installation article in a new tab', 
 });
 
 test('listener install opens in a new tab and explains Chrome userscript setup', () => {
-    assert.match(html, /<a class="button-link primary" href="\.\/scripts\/ShinyScenarioUpdateMonitor\.user\.js" target="_blank" rel="noopener noreferrer">安装／更新监听脚本<\/a>/);
+    for (const href of ['./scripts/ShinyScenarioUpdateMonitor.user.js', 'https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/ShinyScenarioUpdateMonitor.user.js']) {
+        const link = (html.match(/<a\b[^>]*>/g) || []).find(a => a.includes('href="' + href + '"'));
+        assert.ok(link && link.includes('target="_blank"') && link.includes('rel="noopener noreferrer"'), href);
+    }
     assert.match(html, /Chrome 需先安装并启用 Tampermonkey 或 Violentmonkey/);
     assert.match(html, /扩展“详情”页提供“允许用户脚本”/);
     assert.match(html, /新标签页只显示脚本源码，说明脚本管理器缺失或未启用/);

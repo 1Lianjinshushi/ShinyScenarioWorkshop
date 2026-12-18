@@ -48,7 +48,19 @@
         throw new Error(errors.join('；'));
     }
 
-    const api = { missingSpeakers, translatedItem, fetchTracks };
+    function submissionChunks(items) {
+        const groups = []; let group = [], bytes = 0;
+        for (const item of items) {
+            const size = new TextEncoder().encode(JSON.stringify(item)).length + 1;
+            if (group.length && (group.length >= 20 || bytes + size > 24 * 1024 * 1024)) {
+                groups.push(group); group = []; bytes = 0;
+            }
+            group.push(item); bytes += size;
+        }
+        if (group.length) groups.push(group);
+        return groups;
+    }
+    const api = { missingSpeakers, translatedItem, fetchTracks, submissionChunks };
     root.OfflineBatchCsvQueue = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 }(typeof globalThis !== 'undefined' ? globalThis : window));

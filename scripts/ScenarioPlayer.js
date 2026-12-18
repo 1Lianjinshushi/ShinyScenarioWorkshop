@@ -16,6 +16,8 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
         this._voiceTicker = 0;
         this._arrowTicker = 0;
         this._pendingPlayTimer = null;
+        this._pendingPlay = null;
+        this._paused = false;
 
         this._textControl = null;             // current ctrl (set by setTextControl)
         this._isAuto      = false;
@@ -35,9 +37,14 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
     }
 
     get stageObj() { return this._container; }
-    get playing()  { return this._textPlayer.playing; }
+    get playing()  { return !!this._pendingPlay || this._textPlayer.playing; }
     set isAuto(v)  { this._isAuto = v; }
     set speed(v)   { this._textPlayer.speed = v; }
+
+    setPaused(paused) {
+        this._paused = !!paused;
+        if (!this._paused && this._pendingPlay?.ready) this._pendingPlay.start();
+    }
 
     update(delta) {
         this._textPlayer.update(delta);
@@ -68,29 +75,48 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
         this._textControl = ctrl;
     }
 
-    play(text, textWait = 0) {
+    play(text, textWait = 0, onStart = null, visit = undefined) {
         this._cancelPendingPlay();
+        const pending = { visible: true, ready: false, start: null };
         const start = () => {
             this._pendingPlayTimer = null;
+            this._pendingPlay = null;
             // A previous `textFrame:'off'` may have hidden the text object.
             // Re-show it whenever we play new text.
-            if (this._textObj) this._textObj.visible = true;
+            if (this._textObj) this._textObj.visible = pending.visible;
             this._hideArrow();
-            this.emit('play');
+            this._textVisit = visit;
+            this.emit('play', visit);
             this._textPlayer.play(text || '', false);
+            if (typeof onStart === 'function') onStart();
         };
-        if (textWait > 0) this._pendingPlayTimer = setTimeout(start, textWait);
+        pending.start = start;
+        if (textWait > 0) {
+            this._pendingPlay = pending;
+            this._pendingPlayTimer = setTimeout(() => {
+                if (this._pendingPlay !== pending) return;
+                this._pendingPlayTimer = null;
+                pending.ready = true;
+                if (!this._paused) start();
+            }, textWait);
+        }
         else start();
     }
 
     // Tap during PLAYING — show all text immediately; triggers TextPlayer 'end'
-    endText() { this._textPlayer.showAll(); }
+    endText() {
+        const pending = this._pendingPlay;
+        if (pending) { this._cancelPendingPlay(); pending.start(); }
+        this._textPlayer.showAll();
+    }
 
     replaceCurrentText(text) { this._textPlayer.replaceCurrentSegment(text); }
 
     // textFrame can be: 'on', 'off', or a full URL produced by AdvResourceConverter
     controlFrame(frame) {
         if (!frame) return;
+        // A frame command on this delayed line still wins when its timer fires.
+        if (this._pendingPlay) this._pendingPlay.visible = frame !== 'off';
         if (frame === 'on') {
             if (this._frameObj)   this._frameObj.visible   = true;
             if (this._speakerObj) this._speakerObj.visible = true;
@@ -119,13 +145,19 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
     }
 
     controlVoicePlayingAnimation(voice) {
+        const hadIndicator = !!this._voiceIndicator;
         this._stopVoicePlayingAnimation();
-        if (!voice || this._isNeedTextSE() || !this._textControl) return;
+        // AdvPlayer's lifetime handler may run before this indicator's own
+        // end event. Restore the manual arrow once, never for an old voice.
+        if (!voice) {
+            if (hadIndicator && !this.playing) this._showArrow();
+            return;
+        }
+        if (this._isNeedTextSE() || !this._textControl) return;
         this._playVoicePlayingAnimation();
-        let done = false;
+        const marker = this._voiceIndicator = {};
         const onEnd = () => {
-            if (done) return;
-            done = true;
+            if (this._voiceIndicator !== marker) return;
             this._stopVoicePlayingAnimation();
             if (!this.playing) this._showArrow();
         };
@@ -137,6 +169,7 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
 
     reset() {
         this._cancelPendingPlay();
+        this._textVisit = undefined;
         this._textPlayer.clear();
         this._textControl = null;
         this.hideIndicators();
@@ -156,13 +189,13 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
     _onTextEnd() {
         const ctrl = this._textControl || TextCtrl.p;
         this._showArrow();
-        this.emit('endText', ctrl);
+        this.emit('endText', ctrl, this._textVisit);
     }
 
     _cancelPendingPlay() {
-        if (this._pendingPlayTimer == null) return;
-        clearTimeout(this._pendingPlayTimer);
+        if (this._pendingPlayTimer != null) clearTimeout(this._pendingPlayTimer);
         this._pendingPlayTimer = null;
+        this._pendingPlay = null;
     }
 
     _buildIndicators() {
@@ -226,6 +259,7 @@ class ScenarioPlayer extends PIXI.utils.EventEmitter {
     }
 
     _stopVoicePlayingAnimation() {
+        this._voiceIndicator = null;
         if (!this._voicePlayingObj) return;
         this._voicePlayingObj.visible = false;
         this._setVoiceVolumeAlphas(null);

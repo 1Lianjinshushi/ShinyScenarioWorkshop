@@ -35,6 +35,10 @@
     .job-stage { color: #e5acd0; font-size: 13px; flex-shrink: 0; }
     .job-meta, .job-detail { font-size: 12px; color: #b8adbd; margin: 5px 0 0; overflow-wrap: anywhere; }
     .job-error { color: #ffabab; }
+    .job-resource-failures { margin-top: 9px; padding: 9px 11px; border: 1px solid #73494f; border-radius: 8px; color: #ffb8b8; font-size: 12px; overflow-wrap: anywhere; }
+    .job-resource-failures p { margin: 0; }
+    .job-resource-failures ul { margin: 6px 0 0; padding-left: 18px; }
+    .job-resource-failures li + li { margin-top: 4px; }
     .job-pause { color: #f3c68c; }
     .job-actions { margin-top: 11px; }
     progress { display: block; width: 100%; height: 8px; margin-top: 11px; accent-color: #e078b7; }
@@ -50,6 +54,9 @@
     #parked-view[hidden], #monitor-view[hidden] { display: none; }
     @media (max-width: 450px) { main { padding: 17px 14px; } header { align-items: center; } h1 { font-size: 18px; } .job-head { display: block; } }
   </style>
+  <link rel="stylesheet" href="./ui-button-font.css">
+  <script src="./scripts/OfflinePreflightProgress.js" defer></script>
+  <script src="./scripts/OfflineExportResources.js" defer></script>
   <script src="./scripts/OfflineProgress.js" defer></script>
 </head>
 <body>

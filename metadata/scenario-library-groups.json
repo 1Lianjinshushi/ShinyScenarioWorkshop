@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-10-20T12:38:46+00:00",
+  "generatedAt": "2026-12-18T08:27:29+00:00",
   "cards": {
     "3004027": {
       "cardName": "【食堂のリトルアイドル】",
@@ -9433,7 +9433,6 @@
       "characterName": "雏菜",
       "cardType": "Produce",
       "cardId": "1030230020",
-      "cardRarity": "P_SR",
       "label": "雏菜P卡・【Makeup♡Box】",
       "source": "shinycolors.moe/card-event-id"
     },
@@ -11404,6 +11403,286 @@
       "cardId": "1050020010",
       "label": "灯织P卡・【胸の奥に灯る】",
       "source": "official-game-api"
+    },
+    "3021026": {
+      "cardName": "【バース・デイ】",
+      "rawCardName": "【バース・デイ】樋口円香",
+      "characterId": "021",
+      "characterName": "圆香",
+      "cardType": "Support",
+      "cardId": "2040210180",
+      "label": "圆香S卡・【バース・デイ】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3020023": {
+      "cardName": "【（答え）】",
+      "rawCardName": "【（答え）】浅倉透",
+      "characterId": "020",
+      "characterName": "透",
+      "cardType": "Support",
+      "cardId": "2040200180",
+      "label": "透S卡・【（答え）】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3028012": {
+      "cardName": "【あやかしの棲む宿】",
+      "rawCardName": "【あやかしの棲む宿】郁田はるき",
+      "characterId": "028",
+      "characterName": "阳希",
+      "cardType": "Support",
+      "cardId": "2040280080",
+      "label": "阳希S卡・【あやかしの棲む宿】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2015022": {
+      "cardName": "【Sweet Sweet Halloween】",
+      "rawCardName": "【Sweet Sweet Halloween】大崎甜花",
+      "characterId": "015",
+      "characterName": "甜花",
+      "cardType": "Produce",
+      "cardId": "1040150140",
+      "label": "甜花P卡・【Sweet Sweet Halloween】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3023019": {
+      "cardName": "【SOL!LOQUY】",
+      "rawCardName": "【SOL!LOQUY】市川雛菜",
+      "characterId": "023",
+      "characterName": "雏菜",
+      "cardType": "Support",
+      "cardId": "2040230140",
+      "label": "雏菜S卡・【SOL!LOQUY】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3024021": {
+      "cardName": "【いらない】",
+      "rawCardName": "【いらない】七草にちか",
+      "characterId": "024",
+      "characterName": "日花",
+      "cardType": "Support",
+      "cardId": "2040240170",
+      "label": "日花S卡・【いらない】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2019019": {
+      "cardName": "【離さない♡】",
+      "rawCardName": "【離さない♡】和泉愛依",
+      "characterId": "019",
+      "characterName": "爱依",
+      "cardType": "Produce",
+      "cardId": "1040190130",
+      "label": "爱依P卡・【離さない♡】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3019022": {
+      "cardName": "【S.L.P】",
+      "rawCardName": "【S.L.P】和泉愛依",
+      "characterId": "019",
+      "characterName": "爱依",
+      "cardType": "Support",
+      "cardId": "2030190090",
+      "label": "爱依S卡・【S.L.P】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3001029": {
+      "cardName": "【主役全員、悪役令嬢】",
+      "rawCardName": "【主役全員、悪役令嬢】櫻木真乃",
+      "characterId": "001",
+      "characterName": "真乃",
+      "cardType": "Support",
+      "cardId": "2040010270",
+      "label": "真乃S卡・【主役全員、悪役令嬢】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3009028": {
+      "cardName": "【プレイ・アチーブメント！】",
+      "rawCardName": "【プレイ・アチーブメント！】小宮果穂",
+      "characterId": "009",
+      "characterName": "果穗",
+      "cardType": "Support",
+      "cardId": "2040090210",
+      "label": "果穗S卡・【プレイ・アチーブメント！】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2003022": {
+      "cardName": "【激励エーリアル】",
+      "rawCardName": "【激励エーリアル】八宮めぐる",
+      "characterId": "003",
+      "characterName": "巡",
+      "cardType": "Produce",
+      "cardId": "1040030150",
+      "label": "巡P卡・【激励エーリアル】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3007025": {
+      "cardName": "【そよかぜのあそび】",
+      "rawCardName": "【そよかぜのあそび】三峰結華",
+      "characterId": "007",
+      "characterName": "结华",
+      "cardType": "Support",
+      "cardId": "2030070130",
+      "label": "结华S卡・【そよかぜのあそび】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3016029": {
+      "cardName": "【『わたしのすきなもの』】",
+      "rawCardName": "【『わたしのすきなもの』】桑山千雪",
+      "characterId": "016",
+      "characterName": "千雪",
+      "cardType": "Support",
+      "cardId": "2040160220",
+      "label": "千雪S卡・【『わたしのすきなもの』】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3022021": {
+      "cardName": "【いつまでもとくべつ】",
+      "rawCardName": "【いつまでもとくべつ】福丸小糸",
+      "characterId": "022",
+      "characterName": "小糸",
+      "cardType": "Support",
+      "cardId": "2040220160",
+      "label": "小糸S卡・【いつまでもとくべつ】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3028014": {
+      "cardName": "【ふたりタイムスリップ！】",
+      "rawCardName": "【ふたりタイムスリップ！】郁田はるき",
+      "characterId": "028",
+      "characterName": "阳希",
+      "cardType": "Support",
+      "cardId": "2040280100",
+      "label": "阳希S卡・【ふたりタイムスリップ！】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2012023": {
+      "cardName": "【しるしひとつ】",
+      "rawCardName": "【しるしひとつ】杜野凛世",
+      "characterId": "012",
+      "characterName": "凛世",
+      "cardType": "Produce",
+      "cardId": "1040120140",
+      "label": "凛世P卡・【しるしひとつ】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2025015": {
+      "cardName": "【SUNSHOWER】",
+      "rawCardName": "【SUNSHOWER】緋田美琴",
+      "characterId": "025",
+      "characterName": "美琴",
+      "cardType": "Produce",
+      "cardId": "1040250100",
+      "label": "美琴P卡・【SUNSHOWER】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3005026": {
+      "cardName": "【残光】",
+      "rawCardName": "【残光】田中摩美々",
+      "characterId": "005",
+      "characterName": "摩美美",
+      "cardType": "Support",
+      "cardId": "2040050180",
+      "label": "摩美美S卡・【残光】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3011025": {
+      "cardName": "【いくつの年を重ねても】",
+      "rawCardName": "【いくつの年を重ねても】西城樹里",
+      "characterId": "011",
+      "characterName": "树里",
+      "cardType": "Support",
+      "cardId": "2040110160",
+      "label": "树里S卡・【いくつの年を重ねても】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3011026": {
+      "cardName": "【伝えたいこと、伝わるもの】",
+      "rawCardName": "【伝えたいこと、伝わるもの】西城樹里",
+      "characterId": "011",
+      "characterName": "树里",
+      "cardType": "Support",
+      "cardId": "2030110140",
+      "label": "树里S卡・【伝えたいこと、伝わるもの】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3018025": {
+      "cardName": "【原点回帰行】",
+      "rawCardName": "【原点回帰行】黛冬優子",
+      "characterId": "018",
+      "characterName": "冬优子",
+      "cardType": "Support",
+      "cardId": "2040180220",
+      "label": "冬优子S卡・【原点回帰行】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2004022": {
+      "cardName": "【３秒後は笑顔で】",
+      "rawCardName": "【３秒後は笑顔で】月岡恋鐘",
+      "characterId": "004",
+      "characterName": "恋钟",
+      "cardType": "Produce",
+      "cardId": "1040040150",
+      "label": "恋钟P卡・【３秒後は笑顔で】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3015029": {
+      "cardName": "【想定外のラッキーデー】",
+      "rawCardName": "【想定外のラッキーデー】大崎甜花",
+      "characterId": "015",
+      "characterName": "甜花",
+      "cardType": "Support",
+      "cardId": "2040150210",
+      "label": "甜花S卡・【想定外のラッキーデー】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3021027": {
+      "cardName": "【透ク】",
+      "rawCardName": "【透ク】樋口円香",
+      "characterId": "021",
+      "characterName": "圆香",
+      "cardType": "Support",
+      "cardId": "2040210200",
+      "label": "圆香S卡・【透ク】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3028015": {
+      "cardName": "【一枚の思い出】",
+      "rawCardName": "【一枚の思い出】郁田はるき",
+      "characterId": "028",
+      "characterName": "阳希",
+      "cardType": "Support",
+      "cardId": "2040280110",
+      "label": "阳希S卡・【一枚の思い出】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "2023016": {
+      "cardName": "【who are u?】",
+      "rawCardName": "【who are u?】市川雛菜",
+      "characterId": "023",
+      "characterName": "雏菜",
+      "cardType": "Produce",
+      "cardId": "1040230120",
+      "label": "雏菜P卡・【who are u?】",
+      "source": "scenario-event-metadata"
+    },
+    "2001022": {
+      "cardName": "【ひめやかに、夜を纏う】",
+      "rawCardName": "【ひめやかに、夜を纏う】櫻木真乃",
+      "characterId": "001",
+      "characterName": "真乃",
+      "cardType": "Produce",
+      "cardId": "1040010140",
+      "label": "真乃P卡・【ひめやかに、夜を纏う】",
+      "source": "shinycolors.moe/card-event-id"
+    },
+    "3023020": {
+      "cardName": "【Happy♡place】",
+      "rawCardName": "【Happy♡place】市川雛菜",
+      "characterId": "023",
+      "characterName": "雏菜",
+      "cardType": "Support",
+      "cardId": "2030230100",
+      "label": "雏菜S卡・【Happy♡place】",
+      "source": "shinycolors.moe/card-event-id"
     }
   },
   "activities": {
@@ -11896,15 +12175,25 @@
       "label": "第98次组活-安提卡组活",
       "unitLabel": "安提卡组活",
       "source": "scenario-speaker-scan"
+    },
+    "099": {
+      "label": "第99次组活-嘘组组活",
+      "unitLabel": "嘘组组活",
+      "source": "scenario-speaker-scan"
+    },
+    "100": {
+      "label": "第100次组活-跨组组活",
+      "unitLabel": "跨组组活",
+      "source": "scenario-speaker-scan"
     }
   },
   "errors": [
-    "仍有 5 张卡尚无资料站卡名：2002023, 3003030, 3020023, 3021026, 3026014"
+    "仍有 4 张卡尚无资料站卡名：2004022, 3015029, 3021027, 3028015"
   ],
   "stats": {
-    "knownCardGroups": 1113,
-    "namedCardGroups": 1108,
-    "knownActivityGroups": 98,
-    "namedActivityGroups": 98
+    "knownCardGroups": 1136,
+    "namedCardGroups": 1132,
+    "knownActivityGroups": 100,
+    "namedActivityGroups": 100
   }
 }

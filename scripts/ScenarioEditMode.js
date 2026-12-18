@@ -90,6 +90,11 @@
         constructor(options) {
             this._eventType = options.eventType;
             this._eventId = options.eventId;
+            // Keep authoring data, not converted playback tracks: edit preview
+            // may omit unavailable card media, but export must still check it.
+            this._sourceTracks = Array.isArray(options.sourceTracks)
+                ? JSON.parse(JSON.stringify(options.sourceTracks)) : null;
+            this._queueing = false;
             try {
                 this._translator = String(localStorage.getItem('ssv-workshop-translator') || '').trim();
             } catch (_) {
@@ -164,11 +169,14 @@
                     <textarea class="scenario-edit-translation" disabled></textarea>
                 </label>
                 <div class="scenario-edit-actions">
-                    <button class="scenario-edit-save" type="button" disabled>保存 CSV</button>
-                    <button class="scenario-edit-export" type="button">导出编辑后 CSV</button>
-                    <span class="scenario-edit-status">正在等待可编辑对白……</span>
+                    <div class="scenario-edit-export-actions">
+                        <button class="scenario-edit-export" type="button" title="保存最新译文并下载 CSV 文件">导出 CSV</button>
+                        <button class="scenario-edit-queue" type="button" title="保存最新译文并加入待导出，不立即开始生成">加入直出队列</button>
+                    </div>
+                    <span class="scenario-edit-queue-status" role="status" hidden></span>
+                    <span class="scenario-edit-status" role="status">正在等待可编辑对白……</span>
                 </div>
-                <p class="scenario-edit-help">Ctrl+S 保存。普通对白可实时预览；选择支译文会保存到 CSV，但当前已经展开的选项需重新播放后刷新。</p>`;
+                <p class="scenario-edit-help">停止输入后自动保存；Ctrl+S 可立即保存或重试。</p>`;
             document.body.appendChild(panel);
             this._panel = panel;
             this._row = panel.querySelector('.scenario-edit-row');
@@ -176,8 +184,10 @@
             this._source = panel.querySelector('.scenario-edit-source');
             this._translation = panel.querySelector('.scenario-edit-translation');
             this._copyButton = panel.querySelector('.scenario-edit-copy');
-            this._saveButton = panel.querySelector('.scenario-edit-save');
             this._exportButton = panel.querySelector('.scenario-edit-export');
+            this._queueButton = panel.querySelector('.scenario-edit-queue');
+            this._queueStatus = panel.querySelector('.scenario-edit-queue-status');
+            this._queueButton.disabled = !this._sourceTracks?.length || !root.OfflineBatchCsvQueue;
             this._status = panel.querySelector('.scenario-edit-status');
             this._choices = panel.querySelector('.scenario-edit-choices');
             this._choiceList = panel.querySelector('.scenario-edit-choice-list');
@@ -199,8 +209,8 @@
                 });
                 field.addEventListener('keyup', event => event.stopPropagation());
             });
-            this._saveButton.addEventListener('click', () => this.save());
             this._exportButton.addEventListener('click', () => this.exportCsv());
+            this._queueButton.addEventListener('click', () => this.addToExportQueue());
             this._copyButton.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -221,7 +231,7 @@
             });
             const help = panel.querySelector('.scenario-edit-help');
             if (help) {
-                help.textContent = 'Ctrl+S 保存。普通对白与选择支都会实时同步到当前画面和「ログ」；打开「ログ」后，点击任意一句记录即可跳回并重新播放该句。';
+                help.textContent = '停止输入后自动保存；Ctrl+S 可立即保存或重试。对白与选择支会实时同步到画面和「ログ」；点击日志中的记录可跳回并重新播放该句。';
             }
         }
 
@@ -304,7 +314,6 @@
             this._translation.value = ScenarioCsvTranslation.toScenarioText(binding.trans)
                 .replace(/\r\n|\r/g, '\n');
             this._translation.disabled = false;
-            this._saveButton.disabled = !this._dirty;
             this._status.textContent = binding.field === 'select'
                 ? '当前行为选择支；可保存，重新播放后刷新选项。'
                 : '已定位到当前画面的 CSV 译文。';
@@ -383,7 +392,6 @@
                 this._advPlayer.scenarioPlayer.replaceCurrentText(scenarioText);
             }
             this._dirty = true;
-            this._saveButton.disabled = false;
             this._status.textContent = '尚未保存；停止输入后会自动保存。';
             clearTimeout(this._saveTimer);
             this._saveTimer = setTimeout(() => this.save(), 700);
@@ -414,7 +422,6 @@
             if (!this._dirty) return;
             const snapshot = this._csvText;
             this._dirty = false;
-            this._saveButton.disabled = true;
             this._status.textContent = '正在保存 CSV……';
             this._saving = fetch('./api/save-translation', {
                 method: 'POST',
@@ -426,8 +433,9 @@
                     translator: this._translator,
                 }),
             }).then(async response => {
-                const body = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+                const body = await response.json().catch(() => null);
+                if (!response.ok || !body || typeof body.saved !== 'string' || !body.saved || body.error)
+                    throw new Error(body?.error || (!response.ok ? `HTTP ${response.status}` : '本地工坊未确认保存'));
                 this._status.textContent = `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
                 if (root.opener && !root.opener.closed) {
                     root.opener.postMessage({
@@ -439,18 +447,68 @@
                 }
             }).catch(error => {
                 this._dirty = true;
-                this._saveButton.disabled = false;
-                this._status.textContent = `保存失败：${error.message}`;
+                root.SSVFeedbackCapture?.record('translation', 'SSV-TR-SAVE', 'save');
+                this._status.textContent = `保存失败：${error.message}；可按 Ctrl+S 重试。`;
             }).finally(() => {
                 this._saving = null;
                 if (this._csvText !== snapshot) {
                     this._dirty = true;
-                    this._saveButton.disabled = false;
                     clearTimeout(this._saveTimer);
                     this._saveTimer = setTimeout(() => this.save(), 700);
                 }
             });
             await this._saving;
+        }
+
+        async addToExportQueue() {
+            if (this._queueing) return;
+            this._queueing = true;
+            this._queueButton.disabled = true;
+            this._queueStatus.hidden = false;
+            this._queueStatus.dataset.tone = 'normal';
+            this._queueStatus.textContent = '正在保存并准备当前汉化快照……';
+            let submitted = false;
+            try {
+                await this.save();
+                if (this._dirty) throw new Error('CSV 尚未成功保存，请先重试保存');
+                if (!this._sourceTracks?.length || !root.OfflineBatchCsvQueue) throw new Error('缺少完整原始剧情，请重新打开编辑模式');
+                const { item } = root.OfflineBatchCsvQueue.translatedItem(
+                    this._sourceTracks, this._csvText, this._eventType, this._eventId,
+                    new Map(), ScenarioCsvTranslation,
+                );
+                // Older services used to start on submission; require explicit
+                // manual-start support before sending any snapshot.
+                const statusResponse = await fetch('./api/offline-export/jobs', {
+                    cache: 'no-store', signal: AbortSignal.timeout(20000),
+                });
+                const status = await statusResponse.json();
+                if (!statusResponse.ok) throw new Error(status.error || `HTTP ${statusResponse.status}`);
+                if (status.manualStart !== true) throw new Error('直出后台版本过旧；请在任务全部结束后重启工坊');
+                if (status.available !== true) throw new Error(status.error || '直出环境尚未就绪：' + (status.missing || []).join('、'));
+                this._queueStatus.textContent = '正在加入待导出列表……';
+                submitted = true;
+                const response = await fetch('./api/offline-export/jobs', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SSV-Offline': '1' },
+                    body: JSON.stringify({ items: [item] }), signal: AbortSignal.timeout(30000),
+                });
+                const result = await response.json();
+                if (!response.ok) { submitted = false; throw new Error(result.error || `HTTP ${response.status}`); }
+                const job = result.jobs?.find(job => job.id === result.ids?.[0]);
+                if (!job) throw new Error('后台未返回任务确认');
+                this._queueStatus.textContent = job.state === 'pending'
+                    ? '已加入待导出。请到工坊“后台直出”勾选并开始；后续修改不会改变这份快照。'
+                    : '相同内容的任务已在队列中，没有重复添加，也没有自动启动新任务。';
+                this._queueStatus.dataset.tone = 'good';
+            } catch (error) {
+                root.SSVFeedbackCapture?.record('export', 'SSV-EXP-SUBMIT', 'submit');
+                this._queueStatus.dataset.tone = 'error';
+                this._queueStatus.textContent = submitted
+                    ? `未能确认入队结果：${error.message}。请先到工坊核对待导出列表；没有自动重试。`
+                    : `未加入直出：${error.message}。`;
+            } finally {
+                this._queueing = false;
+                this._queueButton.disabled = !this._sourceTracks?.length || !root.OfflineBatchCsvQueue;
+            }
         }
 
         async exportCsv() {

@@ -115,6 +115,7 @@ function Update-PortableLibraryLabels {
 
 function Get-OfficialResourceRelative([string]$Kind, [string]$CardId) {
     $safeId = Test-SafeKey $CardId 'card id'
+    if ($safeId -notmatch '^[0-9]{10}$') { throw 'Invalid card ID' }
     switch ($Kind) {
         'produce-still' { return "images/content/idols/card/$safeId.jpg" }
         'support-still' { return "images/content/support_idols/card/$safeId.jpg" }
@@ -124,26 +125,88 @@ function Get-OfficialResourceRelative([string]$Kind, [string]$CardId) {
     }
 }
 
-function Complete-OfficialResourceRequest([string]$Kind, [string]$CardId) {
-    $relative = Get-OfficialResourceRelative $Kind $CardId
-    $destination = Resolve-AssetDestination $relative
-    if (-not (Test-CardResourceFile $destination ($Kind -like '*movie*'))) { throw 'Card resource has not passed file validation' }
-    $state = Read-MonitorState; $key = "$Kind/$CardId"; $saved = "assets/$relative"
-    if ($state.resourceRequests.ContainsKey($key)) {
-        $state.resourceRequests[$key].status = 'ready'
-        $state.resourceRequests[$key].saved = $saved
-        $state.resourceRequests[$key].completedAt = [DateTime]::UtcNow.ToString('o')
+function Test-MonitorListenerActive([object]$State) {
+    try {
+        $stamp = $State.lastObservedAt
+        $utc = if ($stamp -is [DateTime]) { $stamp.ToUniversalTime() } else { [DateTimeOffset]::Parse([string]$stamp).UtcDateTime }
+        $age = ([DateTime]::UtcNow - $utc).TotalMinutes
+        return $age -ge 0 -and $age -le 20
+    } catch { return $false }
+}
+
+function Get-PublicOfficialResourceAttempt([object]$Value) {
+    $phase = if ($Value.phase -in @('resolve', 'download', 'import', 'complete')) { [string]$Value.phase } else { '' }
+    $result = if ($Value.result -in @('ready', 'retry')) { [string]$Value.result } else { '' }
+    $code = if ([string]$Value.errorCode -cmatch '^[a-z-]{0,48}$') { [string]$Value.errorCode } else { '' }
+    $reasons = @{
+        'html-response' = '官方地址返回 HTML 页面，并非图片或视频'
+        'hash-not-ready' = '等待页游进入已登录页面'
+        'hash-client-missing' = '页游原生资源索引队列尚未就绪'
+        'hash-response-invalid' = '全局资源 hash 索引结构无效'
+        'hash-request-failed' = '全局资源 hash 请求失败'
+        'hash-timeout' = '全局资源 hash 请求仍在等待，不叠加请求'
+        'hash-missing' = '索引尚无本卡 hash，等待页游资源更新'
     }
+    $reason = if ($result -eq 'ready') { '已下载并通过本地校验' }
+        elseif ($reasons.ContainsKey($code)) { $reasons[$code] }
+        elseif ($phase -eq 'resolve') { '资源地址解析尚未就绪' }
+        elseif ($phase -eq 'import') { '本地导入或文件校验失败' }
+        else { '官方下载未成功，等待重试' }
+    $public = @{phase=$phase; result=$result; errorCode=$code; reason=$reason; httpStatus=0}
+    foreach ($name in @('attemptedAt', 'nextRetryAt')) {
+        try { $public[$name] = [DateTimeOffset]::Parse([string]$Value.$name).ToString('o') }
+        catch { $public[$name] = '' }
+    }
+    try { $status = [int]$Value.httpStatus; if ($status -ge 0 -and $status -le 599) { $public.httpStatus = $status } } catch {}
+    return $public
+}
+
+function Sync-CompletedCardResource([object]$State, [string]$Kind, [string]$CardId, [string]$Relative, [string]$Source = '') {
+    $key = "$Kind/$CardId"; $saved = "assets/$Relative"
+    if (-not $State.resourceRequests.ContainsKey($key)) {
+        $State.resourceRequests[$key] = @{key=$key; kind=$Kind; cardId=$CardId; path=$Relative; requestedAt=''}
+    }
+    $request = $State.resourceRequests[$key]
+    $request.status = 'ready'; $request.saved = $saved
+    if (-not $request.completedAt) { $request.completedAt = [DateTime]::UtcNow.ToString('o') }
+    if ($Source) { $request.source = $Source }
     $prefix = if ($Kind -like '*-still') { 'staticCard' } else { 'dynamicCard' }
-    foreach ($row in @($state.cardResources.Values + $state.entries.Values)) {
+    $cardType = if ($Kind -eq 'support-still') { 'Support' } else { 'Produce' }
+    $resourceKey = "$cardType/$CardId"
+    if (-not $State.cardResources.ContainsKey($resourceKey)) {
+        $State.cardResources[$resourceKey] = @{key=$resourceKey; cardId=$CardId; cardType=$cardType}
+    }
+    foreach ($row in @($State.cardResources[$resourceKey]) + @($State.entries.Values)) {
         if ([string]$row.cardId -ne $CardId) { continue }
         $row["${prefix}SyncStatus"] = 'synced'; $row["${prefix}Saved"] = $saved
-        $row["${prefix}Status"] = 'available'
+        $row["${prefix}Status"] = 'available'; $row["${prefix}Path"] = $Relative
         $row["${prefix}Verification"] = 'verified'
+        if ($Source) { $row["${prefix}Source"] = $Source }
+        if ($Source -eq 'community-mirror') { $row["${prefix}MirrorStatus"] = 'available' }
         $releaseFields = Get-MonitorCardReleaseFields $row
         foreach ($field in $releaseFields.Keys) { $row[$field] = $releaseFields[$field] }
     }
+}
+
+function Complete-OfficialResourceRequest([string]$Kind, [string]$CardId, [string]$Source = '') {
+    $relative = Get-OfficialResourceRelative $Kind $CardId
+    $destination = Resolve-AssetDestination $relative
+    if (-not (Test-CardResourceFile $destination ($Kind -like '*movie*'))) { throw 'Card resource has not passed file validation' }
+    $state = Read-MonitorState
+    Sync-CompletedCardResource $state $Kind $CardId $relative $Source
     Write-MonitorState $state
+}
+
+function Sync-MissingCardResource([object]$State, [string]$Kind, [string]$CardId) {
+    $prefix = if ($Kind -like '*-still') { 'staticCard' } else { 'dynamicCard' }
+    foreach ($row in @($State.cardResources.Values) + @($State.entries.Values)) {
+        if ([string]$row.cardId -ne $CardId) { continue }
+        $row["${prefix}SyncStatus"] = 'missing'; $row["${prefix}Verification"] = 'unverified'
+        $row.Remove("${prefix}Saved")
+        if ($row["${prefix}Status"] -eq 'available') { $row["${prefix}Status"] = 'listed' }
+        $releaseFields = Get-MonitorCardReleaseFields $row
+        foreach ($field in $releaseFields.Keys) { $row[$field] = $releaseFields[$field] }
+    }
 }
 
 function Request-OfficialCardResource([string]$Kind, [string]$CardId) {
@@ -151,29 +214,91 @@ function Request-OfficialCardResource([string]$Kind, [string]$CardId) {
     $destination = Resolve-AssetDestination $relative
     $ready = Test-CardResourceFile $destination ($Kind -like '*movie*')
     $state = Read-MonitorState
-    $active = $false
-    try { $active = ([DateTime]::UtcNow - [DateTime]::Parse([string]$state.lastObservedAt).ToUniversalTime()).TotalMinutes -le 20 } catch {}
-    if ($ready) { Complete-OfficialResourceRequest $Kind $CardId }
-    else {
-        $key = "$Kind/$CardId"
+    $active = Test-MonitorListenerActive $state
+    $key = "$Kind/$CardId"
+    $deduplicated = -not $ready -and $state.resourceRequests.ContainsKey($key) -and $state.resourceRequests[$key].status -eq 'pending'
+    if ($ready) {
+        Sync-CompletedCardResource $state $Kind $CardId $relative
+        Write-MonitorState $state
+    } elseif (-not $deduplicated) {
+        if ($state.resourceRequests.ContainsKey($key) -and $state.resourceRequests[$key].status -eq 'ready') {
+            Sync-MissingCardResource $state $Kind $CardId
+        }
         $state.resourceRequests[$key] = @{key=$key; kind=$Kind; cardId=$CardId; path=$relative; status='pending'; requestedAt=[DateTime]::UtcNow.ToString('o')}
         Write-MonitorState $state
     }
-    return @{status=$(if ($ready) { 'ready' } else { 'pending' }); kind=$Kind; cardId=$CardId; path=$relative; saved=$(if ($ready) { "assets/$relative" } else { '' }); listenerActive=$active}
+    return @{status=$(if ($ready) { 'ready' } else { 'pending' }); kind=$Kind; cardId=$CardId; path=$relative;
+        saved=$(if ($ready) { "assets/$relative" } else { '' }); listenerActive=$active;
+        deduplicated=$deduplicated; requestedAt=[string]$state.resourceRequests[$key].requestedAt}
 }
 
 function Get-OfficialCardResourceRequests {
-    $state = Read-MonitorState; $items = @()
-    foreach ($row in $state.resourceRequests.Values) {
-        if ($row.status -ne 'pending') { continue }
+    $state = Read-MonitorState; $items = @(); $requests = @(); $changed = $false; $attempts = @{}
+    foreach ($attempt in (Get-OfficialResourceAttempts).items) {
+        $attempts["$($attempt.kind)/$($attempt.cardId)"] = Get-PublicOfficialResourceAttempt $attempt
+    }
+    foreach ($key in @($state.resourceRequests.Keys)) {
+        $row = $state.resourceRequests[$key]
         try {
             $relative = Get-OfficialResourceRelative $row.kind $row.cardId
+            if ($key -ne "$($row.kind)/$($row.cardId)") { throw 'Invalid request key' }
             $destination = Resolve-AssetDestination $relative
-            if (Test-CardResourceFile $destination ($row.kind -like '*movie*')) { Complete-OfficialResourceRequest $row.kind $row.cardId }
-            else { $items += @{kind=$row.kind; cardId=$row.cardId; path=$relative; requestedAt=$row.requestedAt} }
-        } catch { continue }
+        } catch { $state.resourceRequests.Remove($key); $changed = $true; continue }
+        $ready = Test-CardResourceFile $destination ($row.kind -like '*movie*')
+        $prefix = if ($row.kind -like '*-still') { 'staticCard' } else { 'dynamicCard' }
+        $cardType = if ($row.kind -eq 'support-still') { 'Support' } else { 'Produce' }
+        $resource = $state.cardResources["$cardType/$($row.cardId)"]
+        if ($ready -and ($row.status -ne 'ready' -or -not $resource -or
+            $resource["${prefix}SyncStatus"] -ne 'synced' -or $resource["${prefix}Saved"] -ne "assets/$relative")) {
+            Sync-CompletedCardResource $state $row.kind $row.cardId $relative
+            $changed = $true
+        } elseif (-not $ready -and $row.status -eq 'ready') {
+            $row.status = 'pending'; $row.requestedAt = [DateTime]::UtcNow.ToString('o')
+            $row.Remove('completedAt'); $row.Remove('saved'); $changed = $true
+            Sync-MissingCardResource $state $row.kind $row.cardId
+        }
+        if (-not $ready) { $items += @{kind=$row.kind; cardId=$row.cardId; path=$relative; requestedAt=[string]$row.requestedAt} }
+        $requests += @{kind=$row.kind; cardId=$row.cardId; path=$relative; requestedAt=[string]$row.requestedAt;
+            status=$(if ($ready) { 'ready' } else { 'pending' }); saved=$(if ($ready) { "assets/$relative" } else { '' });
+            completedAt=$(if ($ready) { [string]$row.completedAt } else { '' });
+            lastAttempt=$(if ($attempts.ContainsKey($key)) { $attempts[$key] } else { @{} })}
     }
-    return @{items=@($items | Sort-Object requestedAt -Descending); count=$items.Count}
+    if ($changed) { Write-MonitorState $state }
+    return @{items=@($items | Sort-Object requestedAt -Descending); count=$items.Count;
+        requests=$requests; listenerActive=(Test-MonitorListenerActive $state)}
+}
+
+function Save-LocalCachedResource([string]$Relative, [byte[]]$Bytes) {
+    $destination = Resolve-AssetDestination $Relative
+    $normalized = $destination.Substring([IO.Path]::GetFullPath($AssetRoot).TrimEnd([IO.Path]::DirectorySeparatorChar).Length + 1).Replace('\', '/')
+    $cardId = [IO.Path]::GetFileNameWithoutExtension($destination)
+    foreach ($kind in @('produce-still', 'support-still', 'produce-movie', 'produce-costume-movie')) {
+        if ($cardId -match '^[0-9]{10}$' -and (Get-OfficialResourceRelative $kind $cardId) -eq $normalized) {
+            $result = Import-OfficialCardResource $kind $cardId $Bytes ''
+            $result.source = 'local-import'
+            Complete-OfficialResourceRequest $kind $cardId 'local-import'
+            return $result
+        }
+    }
+    Write-AtomicBytes $destination $Bytes
+    return @{saved="assets/$normalized"; bytes=$Bytes.Length}
+}
+
+function Receive-OfficialCardResource([string]$Kind, [string]$CardId, [byte[]]$Bytes, [string]$ContentType) {
+    # The portable service handles requests serially. Match Python's atomic
+    # check/write contract without touching a user-selected replacement file.
+    $relative = Get-OfficialResourceRelative $Kind $CardId
+    $destination = Resolve-AssetDestination $relative
+    $state = Read-MonitorState; $request = $state.resourceRequests["$Kind/$CardId"]
+    if ($request -and $request.status -eq 'ready' -and $request.source -eq 'local-import' -and
+        (Test-CardResourceFile $destination ($Kind -like '*movie*'))) {
+        return @{saved="assets/$relative"; bytes=([IO.FileInfo]$destination).Length;
+            source='local-import'; kind=$Kind; cardId=$CardId; cached=$true; retainedLocal=$true}
+    }
+    $result = Import-OfficialCardResource $Kind $CardId $Bytes $ContentType
+    Sync-CompletedCardResource $state $Kind $CardId $relative 'official-game-session'
+    Write-MonitorState $state
+    return $result
 }
 
 function Get-OfficialResourceAttempts {

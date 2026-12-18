@@ -28,7 +28,7 @@ class UserscriptDeliveryTests(unittest.TestCase):
 
         self.assertEqual(source.splitlines()[0], "// ==UserScript==")
         self.assertIn("// @name         Shiny Colors 剧情更新监听器", source)
-        self.assertIn("// @version      0.9.10", source)
+        self.assertIn("// @version      0.9.13", source)
         self.assertNotIn("targetWindow.Array.prototype.push =", source)
         self.assertNotIn("hookGameApiResponses();", source)
         self.assertNotIn("getCharacterAlbum(Number(", source)
@@ -40,7 +40,7 @@ class UserscriptDeliveryTests(unittest.TestCase):
             pattern = rf"(?m)^//\s*@{field}\s+([^\r\n]+)"
             self.assertEqual(re.search(pattern, source)[1], re.search(pattern, metadata)[1])
         self.assertIn("https://raw.githubusercontent.com/1Lianjinshushi/ShinyScenarioWorkshop/main/scripts/", metadata)
-        self.assertIn("const SCRIPT_VERSION = '0.9.10';", source)
+        self.assertIn("const SCRIPT_VERSION = '0.9.13';", source)
 
     def test_userscript_static_response_declares_utf8(self) -> None:
         handler = object.__new__(SERVER.ViewerRequestHandler)

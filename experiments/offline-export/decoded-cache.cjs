@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const { trustedTopLink } = require('./service-diagnostics.cjs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { hashFile } = require('./preflight.cjs');
@@ -12,7 +13,7 @@ function noLinks(file) {
     for (let current = path.resolve(file);;) {
         let stat;
         try { stat = fs.lstatSync(current); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        if (stat?.isSymbolicLink()) throw new Error('Cache path contains a link');
+        if (stat?.isSymbolicLink() && !trustedTopLink(current)) throw new Error('Cache path contains a link');
         const parent = path.dirname(current);
         if (parent === current) return;
         current = parent;
@@ -61,7 +62,16 @@ class DecodedCache {
             throw new Error('Unsafe decoded cache entry');
         const files = fs.readdirSync(dir);
         if (files.some(name => !FILE.test(name))) throw new Error('Unknown cache contents');
-        return files.map(name => ({ name, file: path.join(dir, name), stat: regular(path.join(dir, name)) }));
+        // The entry and its ancestors were checked above. This synchronous
+        // inspection only visits its whitelisted direct children, so walking
+        // the same ancestor chain again for every leaf adds no protection.
+        // Still lstat every leaf: never follow a link or accept a directory.
+        // Do not retain this shortcut across an await or for source/target paths.
+        return files.map(name => {
+            const file = path.join(dir, name), stat = fs.lstatSync(file);
+            if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Cache file is not regular');
+            return { name, file, stat };
+        });
     }
     remove(dir) {
         const files = this.inspect(dir); // Validate all targets before deleting any.

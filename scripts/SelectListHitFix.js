@@ -46,7 +46,7 @@ SelectList.prototype.appear = function appearWithChoiceKeyboard() {
 };
 
 SelectList.prototype._onSelectItem = function selectItemAndDetachKeyboard(selected, text, nextLabel, metadata = null) {
-    if (this._active && !this._selecting) ssvDetachChoiceKeyboard(this);
+    if (this._active && !this._selecting && this._items.includes(selected)) ssvDetachChoiceKeyboard(this);
     ssvOriginalSelectListOnSelectItem.call(this, selected, text, nextLabel, metadata);
 };
 
